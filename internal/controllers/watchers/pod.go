@@ -168,11 +168,11 @@ func (h *PodEventHandler) Update(
 
 	// if the pod is workerMgr pod, do proper handling based on pod state
 	if action, ok := pod.Labels[utils.WorkerActionLabelKey]; ok {
-		h.handleWorkerMgrPodEvt(ctx, logger, pod, action)
+		h.handleWorkerMgrPodEvt(ctx, logger, pod, action, q)
 	}
 }
 
-func (h *PodEventHandler) handleWorkerMgrPodEvt(ctx context.Context, logger logr.Logger, pod *v1.Pod, action string) {
+func (h *PodEventHandler) handleWorkerMgrPodEvt(ctx context.Context, logger logr.Logger, pod *v1.Pod, action string, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	foundDeviceConfigOwner := false
 	var nsn types.NamespacedName
 	for _, owner := range pod.OwnerReferences {
@@ -188,6 +188,8 @@ func (h *PodEventHandler) handleWorkerMgrPodEvt(ctx context.Context, logger logr
 		logger.Info(fmt.Sprintf("cannot find DeviceConfig owner for worker pod %+v", pod.GetObjectMeta()))
 		return
 	}
+	// worker progress and failures are reported in the DeviceConfig status
+	q.Add(reconcile.Request{NamespacedName: nsn})
 	switch pod.Status.Phase {
 	case v1.PodSucceeded:
 		// if the worker pod already succeed
