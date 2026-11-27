@@ -121,7 +121,7 @@ func NewDeviceConfigReconciler(
 	helper := newDeviceConfigReconcilerHelper(client, kmmHandler, dpHandler, nlHandler, upgradeMgrHandler, remediationMgrHandler, metricsHandler, testrunnerHandler, configmanagerHandler, workerMgr, isOpenShift, kmmWatchEnabled)
 	podEventHandler := watchers.NewPodEventHandler(client, workerMgr)
 	nodeEventHandler := watchers.NewNodeEventHandler(client, workerMgr)
-	daemonsetEventHandler := watchers.NewDaemonsetEventHandler(client)
+	daemonsetEventHandler := watchers.NewDaemonsetEventHandler(client, kmmWatchEnabled)
 	return &DeviceConfigReconciler{
 		Client:                client,
 		kmmWatchEnabled:       kmmWatchEnabled,
@@ -667,8 +667,8 @@ func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Co
 
 	// Successfully processed the config
 	devConfig.Status.ObservedGeneration = devConfig.Generation
+	// Ready is derived from the component status in updateDeviceConfigStatus
 	dcrh.conditionUpdater.DeleteErrorCondition(devConfig)
-	dcrh.conditionUpdater.SetReadyCondition(devConfig, metav1.ConditionTrue, conditions.ReadyStatus, "")
 
 	return nil
 }
@@ -682,8 +682,15 @@ func (dcrh *deviceConfigReconcilerHelper) updateDeviceConfigStatus(ctx context.C
 			return err
 		}
 		originalObj := latestObj.DeepCopy()
+		// DevicePlugin and MetricsExporter status are owned by the daemonset watcher,
+		// keep the latest persisted values instead of the possibly stale in-memory copy
+		devicePluginStatus, metricsExporterStatus := latestObj.Status.DevicePlugin, latestObj.Status.MetricsExporter
 		devConfig.Status.DeepCopyInto(&latestObj.Status)
-		if err := dcrh.client.Status().Patch(ctx, latestObj, client.MergeFrom(originalObj)); err != nil {
+		latestObj.Status.DevicePlugin, latestObj.Status.MetricsExporter = devicePluginStatus, metricsExporterStatus
+		conditions.UpdateReadyFromStatus(latestObj, dcrh.shouldUseKMMOperatorLevel(latestObj))
+		// optimistic lock: the conditions list is replaced as a whole by a merge patch,
+		// so fail on conflict and retry rather than overwrite a concurrent status update
+		if err := dcrh.client.Status().Patch(ctx, latestObj, client.MergeFromWithOptions(originalObj, client.MergeFromWithOptimisticLock{})); err != nil {
 			return err
 		}
 		return nil
