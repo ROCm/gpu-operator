@@ -5,7 +5,7 @@ ifneq ("$(wildcard $(DEV_ENV_FILE))","")
 endif
 
 # Default version for the project.
-PROJECT_VERSION ?= v0.0.1
+PROJECT_VERSION ?= v1.5.3
 
 ####################################
 # GPU Operator Image Build variables
