@@ -5,7 +5,7 @@ ifneq ("$(wildcard $(DEV_ENV_FILE))","")
 endif
 
 # Default version for the project.
-PROJECT_VERSION ?= v0.0.1
+PROJECT_VERSION ?= v1.5.3
 
 ####################################
 # GPU Operator Image Build variables
@@ -138,7 +138,7 @@ DOCKER_IT_FLAGS := $(if $(CI),,-it)
 BUILD_BASE_IMG ?= ubuntu:22.04
 DOCKER_CACHE_FROM ?=
 DOCKER_CACHE_TO ?=
-GOLANG_BASE_IMG ?= golang:1.27.3
+GOLANG_BASE_IMG ?= golang:1.27.4
 OPERATOR_CONTROLLER_BASE_IMAGE ?= registry.access.redhat.com/ubi9/ubi-minimal:9.8
 # Helm binary installed into the build-shell image (Dockerfile.build). Pin the
 # version and its published sha256 together; bump both when upgrading.
@@ -295,7 +295,7 @@ mod: ## Run go mod tidy and go mod edit to set up the go mod packages.
 	@go mod tidy
 	@go mod vendor
 
-UNIT_TEST ?= ./internal ./internal/controllers ./internal/kmmmodule ./cmd/prepareimage
+UNIT_TEST ?= ./internal ./internal/controllers ./internal/kmmmodule ./cmd/prepareimage ./tests/e2e/client
 
 .PHONY: unit-test
 unit-test: vet ## Run the unit tests.
