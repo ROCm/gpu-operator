@@ -27,6 +27,7 @@ import (
 	"github.com/ROCm/gpu-operator/internal/controllers/workermgr"
 	"github.com/ROCm/gpu-operator/internal/test"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -42,18 +43,19 @@ import (
 
 type lifecycleClient struct {
 	client.Client
-	deviceConfig   *amdv1alpha1.DeviceConfig
-	holdPodDeletes bool
-	pods           map[types.NamespacedName]*v1.Pod
-	podListCalls   int
-	nodes          map[string]*v1.Node
-	modules        map[types.NamespacedName]*kmmv1beta1.Module
-	nmcs           map[string]*kmmv1beta1.NodeModulesConfig
-	moduleNoMatch  bool
-	nmcNoMatch     bool
-	moduleErr      error
-	nmcErr         error
-	workerErr      error
+	deviceConfig        *amdv1alpha1.DeviceConfig
+	deviceConfigDeleted bool
+	holdPodDeletes      bool
+	pods                map[types.NamespacedName]*v1.Pod
+	podListCalls        int
+	nodes               map[string]*v1.Node
+	modules             map[types.NamespacedName]*kmmv1beta1.Module
+	nmcs                map[string]*kmmv1beta1.NodeModulesConfig
+	moduleNoMatch       bool
+	nmcNoMatch          bool
+	moduleErr           error
+	nmcErr              error
+	workerErr           error
 }
 
 type lifecycleStatusWriter struct {
@@ -111,6 +113,9 @@ func (c *lifecycleClient) Get(_ context.Context, key client.ObjectKey, obj clien
 		}
 		return k8serrors.NewNotFound(schema.GroupResource{Resource: "nodemodulesconfigs"}, key.Name)
 	case *amdv1alpha1.DeviceConfig:
+		if c.deviceConfig == nil || c.deviceConfigDeleted || key.Namespace != c.deviceConfig.Namespace || key.Name != c.deviceConfig.Name {
+			return k8serrors.NewNotFound(schema.GroupResource{Group: "amd.com", Resource: "deviceconfigs"}, key.Name)
+		}
 		*out = *c.deviceConfig.DeepCopy()
 		return nil
 	}
@@ -135,7 +140,9 @@ func (c *lifecycleClient) List(_ context.Context, list client.ObjectList, option
 			}
 		}
 	case *amdv1alpha1.DeviceConfigList:
-		out.Items = append(out.Items, *c.deviceConfig.DeepCopy())
+		if c.deviceConfig != nil && !c.deviceConfigDeleted {
+			out.Items = append(out.Items, *c.deviceConfig.DeepCopy())
+		}
 	default:
 		return fmt.Errorf("unsupported List object %T", list)
 	}
@@ -148,6 +155,9 @@ func (c *lifecycleClient) Create(_ context.Context, obj client.Object, _ ...clie
 		c.pods[client.ObjectKeyFromObject(value)] = value.DeepCopy()
 	case *kmmv1beta1.Module:
 		c.modules[client.ObjectKeyFromObject(value)] = value.DeepCopy()
+	case *amdv1alpha1.DeviceConfig:
+		c.deviceConfig = value.DeepCopy()
+		c.deviceConfigDeleted = false
 	default:
 		return fmt.Errorf("unsupported Create object %T", obj)
 	}
@@ -155,7 +165,7 @@ func (c *lifecycleClient) Create(_ context.Context, obj client.Object, _ ...clie
 }
 
 func (c *lifecycleClient) Delete(_ context.Context, obj client.Object, _ ...client.DeleteOption) error {
-	switch obj.(type) {
+	switch value := obj.(type) {
 	case *v1.Pod:
 		if c.holdPodDeletes {
 			pod := c.pods[client.ObjectKeyFromObject(obj)]
@@ -165,6 +175,19 @@ func (c *lifecycleClient) Delete(_ context.Context, obj client.Object, _ ...clie
 		}
 		delete(c.pods, client.ObjectKeyFromObject(obj))
 		return nil
+	case *amdv1alpha1.DeviceConfig:
+		if c.deviceConfig == nil || c.deviceConfigDeleted || client.ObjectKeyFromObject(value) != client.ObjectKeyFromObject(c.deviceConfig) {
+			return k8serrors.NewNotFound(schema.GroupResource{Group: "amd.com", Resource: "deviceconfigs"}, value.Name)
+		}
+		if len(c.deviceConfig.Finalizers) == 0 {
+			c.deviceConfigDeleted = true
+			return nil
+		}
+		now := metav1.Now()
+		c.deviceConfig.DeletionTimestamp = &now
+		return nil
+	case *appsv1.DaemonSet:
+		return k8serrors.NewNotFound(schema.GroupResource{Resource: "daemonsets"}, value.Name)
 	}
 	return fmt.Errorf("unsupported Delete object %T", obj)
 }
@@ -179,6 +202,9 @@ func (c *lifecycleClient) Patch(_ context.Context, obj client.Object, _ client.P
 		c.modules[client.ObjectKeyFromObject(value)] = value.DeepCopy()
 	case *amdv1alpha1.DeviceConfig:
 		c.deviceConfig = value.DeepCopy()
+		if c.deviceConfig.DeletionTimestamp != nil && len(c.deviceConfig.Finalizers) == 0 {
+			c.deviceConfigDeleted = true
+		}
 	default:
 		return fmt.Errorf("unsupported Patch object %T", obj)
 	}
