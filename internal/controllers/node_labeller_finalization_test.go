@@ -109,7 +109,10 @@ func TestNodeLabellerFinalizationPreservesOtherConfig(t *testing.T) {
 				}
 				return nil
 			}).AnyTimes()
-			assigned := map[string]string{"node-a": "test/a", "node-b": otherNamespace + "/b"}
+			assigned := map[string]map[string]struct{}{
+				"node-a": {"test/a": {}},
+				"node-b": {otherNamespace + "/b": {}},
+			}
 			upgrade := NewMockupgradeMgrAPI(gm)
 			remediation := NewMockremediationMgrAPI(gm)
 			upgrade.EXPECT().HandleDelete(gomock.Any(), gomock.Any(), gomock.Any()).Return(ctrl.Result{}, nil)
