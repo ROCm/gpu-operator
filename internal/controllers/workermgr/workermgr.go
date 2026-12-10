@@ -43,6 +43,8 @@ const (
 	pciDeviceIDTemplate = "$$PCI_DEVICE_ID_LIST"
 	// utilsContainerSA is allowed to run privileged pods on OpenShift
 	utilsContainerSA = "amd-gpu-operator-utils-container"
+	// VFIOBootIDAnnotation records the boot a load worker was created in, and on a node the boot its devices were bound in
+	VFIOBootIDAnnotation = "gpu.operator.amd.com/vfio-boot-id"
 )
 
 var (
@@ -96,6 +98,7 @@ func (w *workerMgr) Work(ctx context.Context, devConfig *amdv1alpha1.DeviceConfi
 		return nil
 	}
 	loadWorker := w.getPodDef(devConfig, node.Name, utils.LoadVFIOAction)
+	loadWorker.Annotations = map[string]string{VFIOBootIDAnnotation: node.Status.NodeInfo.BootID}
 	opRes, err := controllerutil.CreateOrPatch(ctx, w.client, loadWorker, func() error {
 		return controllerutil.SetControllerReference(devConfig, loadWorker, w.scheme)
 	})
