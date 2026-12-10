@@ -73,11 +73,15 @@ func TestNodeLabellerFinalizationWithoutKMM(t *testing.T) {
 				dsDeleted = true
 				return nil
 			})
-			cli.EXPECT().List(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+			cli.EXPECT().List(ctx, gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+				configs, ok := list.(*amdv1alpha1.DeviceConfigList)
+				if !ok {
+					return nil
+				}
 				if failure == "config list" {
 					return fmt.Errorf("config list unavailable")
 				}
-				list.(*amdv1alpha1.DeviceConfigList).Items = []amdv1alpha1.DeviceConfig{*cfg.DeepCopy()}
+				configs.Items = []amdv1alpha1.DeviceConfig{*cfg.DeepCopy()}
 				return nil
 			}).AnyTimes()
 			finalizerPatched := false

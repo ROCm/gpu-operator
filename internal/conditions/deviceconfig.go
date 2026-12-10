@@ -41,6 +41,8 @@ const (
 	KMMModulePending = "KMMModulePending"
 	// VFIOBindingPending indicates that the VFIO post-processing label is not present on every selected node.
 	VFIOBindingPending = "VFIOBindingPending"
+	// VFIOCleanupPending indicates that driver cleanup is pending on nodes the DeviceConfig no longer uses.
+	VFIOCleanupPending = "VFIOCleanupPending"
 	// VFIOWorkerFailed indicates that the VFIO post-processing pod failed.
 	VFIOWorkerFailed = "VFIOWorkerFailed"
 )

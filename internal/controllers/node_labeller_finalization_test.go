@@ -169,11 +169,15 @@ func TestNodeLabellerFinalizationRechecksOwnershipOnConflict(t *testing.T) {
 		}
 		return apierrors.NewNotFound(schema.GroupResource{Resource: "fixture"}, key.Name)
 	}).AnyTimes()
-	cli.EXPECT().List(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	cli.EXPECT().List(ctx, gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+		configs, ok := list.(*amdv1alpha1.DeviceConfigList)
+		if !ok {
+			return nil
+		}
 		if (&client.ListOptions{}).ApplyOptions(opts).Namespace != "" {
 			t.Fatal("ownership must be checked across namespaces")
 		}
-		list.(*amdv1alpha1.DeviceConfigList).Items = []amdv1alpha1.DeviceConfig{*cfg.DeepCopy(), other}
+		configs.Items = []amdv1alpha1.DeviceConfig{*cfg.DeepCopy(), other}
 		return nil
 	}).AnyTimes()
 	nodePatches, finalizerRemoved := 0, false

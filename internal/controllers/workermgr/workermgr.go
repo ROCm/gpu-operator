@@ -19,11 +19,9 @@ package workermgr
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,7 +41,7 @@ const (
 	pciDeviceIDTemplate = "$$PCI_DEVICE_ID_LIST"
 	// utilsContainerSA is allowed to run privileged pods on OpenShift
 	utilsContainerSA = "amd-gpu-operator-utils-container"
-	// VFIOBootIDAnnotation records the boot a load worker was created in, and on a node the boot its devices were bound in
+	// VFIOBootIDAnnotation records the node boot a load worker was created in
 	VFIOBootIDAnnotation = "gpu.operator.amd.com/vfio-boot-id"
 )
 
@@ -64,12 +62,8 @@ type WorkerMgrAPI interface {
 	Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) error
 	// GetWorkerPod fetches the worker pod info from cluster
 	GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error)
-	// Add a node label to mark that the work is completed
-	AddWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string)
 	// GetWorkReadyLabel get the label key to mark that the work is completed
 	GetWorkReadyLabel(nsn types.NamespacedName) string
-	// Remove the node label that indicates the work is completed
-	RemoveWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string)
 }
 
 type workerMgr struct {
@@ -131,55 +125,8 @@ func (w *workerMgr) Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceCo
 	return err
 }
 
-func (w *workerMgr) AddWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	node := v1.Node{}
-	err := w.client.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("failed to get node resource %+v", nodeName))
-		return
-	}
-	patch := map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"labels": map[string]string{
-				w.GetWorkReadyLabel(nsn): "",
-			},
-		},
-	}
-	w.patchNode(ctx, patch, &node, logger)
-}
-
 func (w *workerMgr) GetWorkReadyLabel(nsn types.NamespacedName) string {
 	return fmt.Sprintf(utils.VFIOMountReadyLabelTemplate, nsn.Namespace, nsn.Name)
-}
-
-func (w *workerMgr) RemoveWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	node := v1.Node{}
-	err := w.client.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("failed to get node resource %+v", nodeName))
-		return
-	}
-	patch := map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"labels": map[string]interface{}{
-				w.GetWorkReadyLabel(nsn): nil,
-			},
-		},
-	}
-	w.patchNode(ctx, patch, &node, logger)
-}
-
-func (w *workerMgr) patchNode(ctx context.Context, patch map[string]interface{}, node *v1.Node, logger logr.Logger) {
-	patchBytes, err := json.Marshal(patch)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to marshal node label patch: %+v", err))
-		return
-	}
-	rawPatch := client.RawPatch(types.StrategicMergePatchType, patchBytes)
-	if err := w.client.Patch(ctx, node, rawPatch); err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to patch node label: %+v", err))
-		return
-	}
 }
 
 func (w *workerMgr) GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error) {
