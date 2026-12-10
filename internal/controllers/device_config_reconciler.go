@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 
@@ -324,6 +325,9 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return res, fmt.Errorf("validation failed for DeviceConfig %s: %v", req.NamespacedName, result)
 	}
 
+	// Claim the nodes before doing any work on them
+	r.helper.updateNodeAssignments(req.String(), nodes, false)
+
 	if len(nodes.Items) == 0 {
 		msg := fmt.Sprintf("no nodes found matching selector %s; verify node labels or check that NFD has labeled the GPU nodes", labels.Set(devConfig.Spec.Selector).String())
 		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeError, devConfig, metav1.ConditionTrue, conditions.NoMatchingNodes, msg); errSet != nil {
@@ -432,9 +436,6 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return finalRes, fmt.Errorf("failed to update status for DeviceConfig %s: %v", req.NamespacedName, err)
 	}
-
-	// Update nodeAssignments after DeviceConfig status update
-	r.helper.updateNodeAssignments(req.String(), nodes, false)
 
 	return finalRes, nil
 }
@@ -1802,8 +1803,55 @@ func (dcrh *deviceConfigReconcilerHelper) buildNodeAssignments(ctx context.Conte
 		return ready.Status == metav1.ConditionTrue
 	}
 
+	isCleanupPending := func(devConfig *amdv1alpha1.DeviceConfig) bool {
+		ready := dcrh.conditionUpdater.GetReadyCondition(devConfig)
+		return ready != nil && ready.Reason == conditions.VFIOCleanupPending
+	}
+
+	// nodes where a DeviceConfig has work belong to it, whether or not it is ready
+	// the strongest evidence wins when several have left work on one node
+	type claim struct {
+		node, owner string
+		rank        int
+		ready       bool
+	}
+	claims := []claim{}
+	for i := range deviceConfigList.Items {
+		devConfig := &deviceConfigList.Items[i]
+		states, err := dcrh.getNodeStates(ctx, devConfig)
+		if err != nil {
+			return err
+		}
+		for _, node := range states.nodes {
+			if hasNodeWork(devConfig, &node, states) {
+				claims = append(claims, claim{
+					node:  node.Name,
+					owner: types.NamespacedName{Namespace: devConfig.Namespace, Name: devConfig.Name}.String(),
+					rank:  nodeWorkRank(devConfig, &node, states),
+					ready: isReady(devConfig),
+				})
+			}
+		}
+	}
+	sort.Slice(claims, func(i, j int) bool {
+		a, b := claims[i], claims[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if a.ready != b.ready {
+			return a.ready
+		}
+		return a.owner < b.owner
+	})
+	for _, claim := range claims {
+		if _, ok := dcrh.nodeAssignments[claim.node]; !ok {
+			dcrh.nodeAssignments[claim.node] = claim.owner
+		}
+	}
+
+	// a DeviceConfig with its driver disabled leaves nothing on its nodes
 	for _, devConfig := range deviceConfigList.Items {
-		if isReady(&devConfig) {
+		if isReady(&devConfig) || isCleanupPending(&devConfig) {
 			namespacedName := types.NamespacedName{
 				Namespace: devConfig.Namespace,
 				Name:      devConfig.Name,

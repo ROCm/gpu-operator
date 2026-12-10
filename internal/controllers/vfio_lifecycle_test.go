@@ -893,3 +893,201 @@ func TestDeviceConfigDeleteWaitsForKMM(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeAssignmentsRebuild(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		setup func(l *lifecycle)
+		want  bool
+	}{
+		{name: "nothing on the node", setup: func(*lifecycle) {}},
+		{name: "driver label", setup: func(l *lifecycle) { l.nodes["a"].Labels[testDriverLabel] = "" }, want: true},
+		{name: "cleanup pending outside the selector", setup: func(l *lifecycle) {
+			l.nodes["a"].Labels = map[string]string{testDriverLabel: ""}
+		}, want: true},
+		{name: "deleting", setup: func(l *lifecycle) {
+			l.nodes["a"].Labels[testDriverLabel] = ""
+			l.delete()
+		}, want: true},
+		{name: "worker pod", setup: func(l *lifecycle) { l.addWorker("a", utils.UnloadVFIOAction, v1.PodRunning) }, want: true},
+		{name: "worker pod of a replaced config", setup: func(l *lifecycle) {
+			l.addWorker("a", utils.UnloadVFIOAction, v1.PodRunning)
+			l.config.UID = "replacement"
+		}},
+		{name: "module still loaded", setup: func(l *lifecycle) { l.setKMM("a", "", "gim") }, want: true},
+		{name: "module of a user-managed KMM", setup: func(l *lifecycle) {
+			l.setKMM("a", "", "gim")
+			l.helper.kmmWatchEnabled = false
+		}},
+		{name: "legacy binding in use", setup: func(l *lifecycle) { l.nodes["a"].Labels[testReadyLabel] = "" }, want: true},
+		{name: "legacy binding of a disabled config", setup: func(l *lifecycle) {
+			l.nodes["a"].Labels[testReadyLabel] = ""
+			l.config.Spec.Driver.Enable = ptr.To(false)
+		}},
+		{name: "ready label only", setup: func(l *lifecycle) {
+			l.nodes["a"].Labels[testReadyLabel] = ""
+			l.nodes["a"].Annotations[testBootIDKey] = "boot-1"
+		}, want: true},
+		{name: "disabled config cleaning up another node", setup: func(l *lifecycle) {
+			l.config.Spec.Driver.Enable = ptr.To(false)
+			l.config.Status.NodeModuleStatus = map[string]amdv1alpha1.ModuleStatus{"a": {}}
+			l.helper.conditionUpdater.SetReadyCondition(l.config, metav1.ConditionFalse, conditions.VFIOCleanupPending, "")
+		}, want: true},
+		{name: "abandoned legacy binding", setup: func(l *lifecycle) {
+			l.nodes["a"].Labels = map[string]string{testReadyLabel: "", testDriverLabel: ""}
+		}},
+		{name: "ready config with its driver disabled", setup: func(l *lifecycle) {
+			l.config.Spec.Driver.Enable = ptr.To(false)
+			l.config.Status.NodeModuleStatus = map[string]amdv1alpha1.ModuleStatus{"a": {}}
+			l.helper.conditionUpdater.SetReadyCondition(l.config, metav1.ConditionTrue, conditions.ReadyStatus, "")
+		}, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLifecycle(t, utils.DriverTypePFPassthrough, testNode("a"))
+			tt.setup(l)
+			if err := l.helper.buildNodeAssignments(ctx, &amdv1alpha1.DeviceConfigList{Items: []amdv1alpha1.DeviceConfig{*l.config}}); err != nil {
+				t.Fatal(err)
+			}
+			err := l.helper.validateNodeAssignments("test/other", &v1.NodeList{Items: []v1.Node{*l.nodes["a"]}})
+			if (err != nil) != tt.want {
+				t.Fatalf("claimed = %v, want %v", err != nil, tt.want)
+			}
+		})
+	}
+
+	const otherDriverLabel = "gpu.operator.amd.com/test.other.driver"
+	ready := func(l *lifecycle, config *amdv1alpha1.DeviceConfig) {
+		l.helper.conditionUpdater.SetReadyCondition(config, metav1.ConditionTrue, conditions.ReadyStatus, "")
+	}
+	for _, tt := range []struct {
+		name  string
+		setup func(l *lifecycle, node *v1.Node, other *amdv1alpha1.DeviceConfig)
+		want  string
+	}{
+		{name: "selecting config over stale labels", want: "test/other", setup: func(l *lifecycle, node *v1.Node, _ *amdv1alpha1.DeviceConfig) {
+			delete(node.Labels, "selected")
+			node.Labels[otherDriverLabel] = ""
+		}},
+		{name: "pending cleanup over a config that only KMM acted for", want: "test/dc", setup: func(l *lifecycle, node *v1.Node, _ *amdv1alpha1.DeviceConfig) {
+			delete(node.Labels, "selected")
+			delete(node.Labels, testReadyLabel)
+			l.nmcs["a"] = &kmmv1beta1.NodeModulesConfig{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: kmmv1beta1.NodeModulesConfigSpec{
+				Modules: []kmmv1beta1.NodeModuleSpec{{ModuleItem: kmmv1beta1.ModuleItem{Namespace: "test", Name: "other"}}},
+			}}
+		}},
+		{name: "ready config over an abandoned legacy binding", want: "test/other", setup: func(l *lifecycle, node *v1.Node, other *amdv1alpha1.DeviceConfig) {
+			delete(node.Annotations, testBootIDKey)
+			node.Labels[otherDriverLabel] = ""
+			node.Labels["gpu.operator.amd.com/test.other.vfio.ready"] = ""
+			ready(l, other)
+		}},
+		{name: "ready legacy owner over the stale driver label of a former one", want: "test/other", setup: func(l *lifecycle, node *v1.Node, other *amdv1alpha1.DeviceConfig) {
+			delete(node.Labels, testReadyLabel)
+			delete(node.Annotations, testBootIDKey)
+			node.Labels[otherDriverLabel] = ""
+			node.Labels["gpu.operator.amd.com/test.other.vfio.ready"] = ""
+			ready(l, other)
+		}},
+		{name: "ready config over another with the same evidence", want: "test/other", setup: func(l *lifecycle, node *v1.Node, other *amdv1alpha1.DeviceConfig) {
+			node.Labels[otherDriverLabel] = ""
+			ready(l, other)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for range 20 { // ownership must not depend on map order
+				node := boundNode("a")
+				node.Labels["other"] = "true"
+				l := newLifecycle(t, utils.DriverTypePFPassthrough, node)
+				other := l.config.DeepCopy()
+				other.Name, other.UID, other.Spec.Selector = "other", "other-uid", map[string]string{"other": "true"}
+				tt.setup(l, node, other)
+				if err := l.helper.buildNodeAssignments(ctx, &amdv1alpha1.DeviceConfigList{Items: []amdv1alpha1.DeviceConfig{*l.config, *other}}); err != nil {
+					t.Fatal(err)
+				}
+				if got := l.helper.nodeAssignments["a"]; got != tt.want {
+					t.Fatalf("node assigned to %q, want %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestNodeAssignmentsKept(t *testing.T) {
+	for name, change := range map[string]func(*lifecycle){
+		"newly claimed": func(*lifecycle) {},
+		"disabled":      func(l *lifecycle) { l.config.Spec.Driver.Enable = ptr.To(false) },
+		"deleting":      func(l *lifecycle) { l.delete() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLifecycle(t, utils.DriverTypePFPassthrough, testNode("a"))
+			l.helper.nodeAssignments["a"] = "test/dc"
+			change(l)
+			selected := l.selected()
+			if l.config.DeletionTimestamp != nil {
+				selected = nil
+			}
+			if _, err := l.helper.cleanupNodes(context.Background(), l.config, selected); err != nil {
+				t.Fatal(err)
+			}
+			if l.helper.nodeAssignments["a"] != "test/dc" {
+				t.Fatal("node was released")
+			}
+		})
+	}
+}
+
+// cleanup must not wait for a valid spec, and only a valid DeviceConfig may claim nodes.
+func TestReconcileNodeWorkOrder(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		conflict      error
+		invalid       []string
+		wantErr       bool
+		wantRequeue   bool
+		expectCleanup bool
+		expectClaim   bool
+	}{
+		{name: "valid", wantRequeue: true, expectCleanup: true, expectClaim: true},
+		{name: "invalid spec", invalid: []string{"bad"}, wantErr: true, expectCleanup: true},
+		{name: "node conflict", conflict: errors.New("taken"), wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLifecycle(t, utils.DriverTypePFPassthrough) // no nodes, so reconciling stops after node work
+			helper := NewMockdeviceConfigReconcilerHelperAPI(gomock.NewController(t))
+			helper.EXPECT().getRequestedDeviceConfig(gomock.Any(), gomock.Any()).Return(l.config, nil)
+			helper.EXPECT().setCondition(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			calls := []any{helper.EXPECT().validateNodeAssignments("test/dc", gomock.Any()).Return(tt.conflict)}
+			if tt.expectCleanup {
+				calls = append(calls,
+					helper.EXPECT().cleanupNodes(gomock.Any(), l.config, gomock.Any()).Return(true, nil),
+					helper.EXPECT().validateDeviceConfig(gomock.Any(), l.config).Return(tt.invalid))
+			}
+			if tt.expectClaim {
+				calls = append(calls, helper.EXPECT().updateNodeAssignments("test/dc", gomock.Any(), false))
+			}
+			gomock.InOrder(calls...)
+			reconciler := &DeviceConfigReconciler{Client: l.lifecycleClient, helper: helper}
+			reconciler.once.Do(func() {})
+			result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "test", Name: "dc"}})
+			if (err != nil) != tt.wantErr || (result.RequeueAfter > 0) != tt.wantRequeue {
+				t.Fatalf("result %+v, err %v", result, err)
+			}
+		})
+	}
+}
+
+func TestNodeAssignmentsRelease(t *testing.T) {
+	l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"), boundNode("b"))
+	l.helper.nodeAssignments = map[string]string{"a": "test/dc", "b": "test/dc", "gone": "test/dc", "c": "test/other"}
+	delete(l.nodes["a"].Labels, "selected")
+	l.run()
+	if l.helper.nodeAssignments["a"] != "test/dc" {
+		t.Fatal("node released before its cleanup finished")
+	}
+	l.settle()
+	want := map[string]string{"b": "test/dc", "c": "test/other"}
+	if fmt.Sprint(l.helper.nodeAssignments) != fmt.Sprint(want) {
+		t.Fatalf("assignments %v, want %v", l.helper.nodeAssignments, want)
+	}
+}

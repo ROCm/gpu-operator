@@ -30,6 +30,7 @@ import (
 	meta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	amdv1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
@@ -291,8 +292,12 @@ func (dcrh *deviceConfigReconcilerHelper) cleanupNodes(ctx context.Context, devC
 	}
 	pending := false
 	var errs []error
+	claimed := nodeNames(selected)
 	for i := range states.nodes {
 		node := &states.nodes[i]
+		if hasNodeWork(devConfig, node, states) {
+			claimed[node.Name] = true
+		}
 		if wanted[node.Name] {
 			continue
 		}
@@ -300,7 +305,47 @@ func (dcrh *deviceConfigReconcilerHelper) cleanupNodes(ctx context.Context, devC
 		pending = pending || nodePending
 		errs = append(errs, err)
 	}
+	if !deleting {
+		dcrh.releaseNodeAssignments(devConfig, claimed)
+	}
 	return pending, errors.Join(errs...)
+}
+
+// releaseNodeAssignments gives up the nodes that a DeviceConfig neither selects nor has work on.
+func (dcrh *deviceConfigReconcilerHelper) releaseNodeAssignments(devConfig *amdv1alpha1.DeviceConfig, claimed map[string]bool) {
+	name := types.NamespacedName{Namespace: devConfig.Namespace, Name: devConfig.Name}.String()
+	for node, owner := range dcrh.nodeAssignments {
+		if owner == name && !claimed[node] {
+			delete(dcrh.nodeAssignments, node)
+		}
+	}
+}
+
+// hasNodeWork reports whether a DeviceConfig has work on a node that another one must not disturb.
+func hasNodeWork(devConfig *amdv1alpha1.DeviceConfig, node *v1.Node, states *nodeStates) bool {
+	if states.workers[node.Name] != nil || states.kmm[node.Name] != nil {
+		return true
+	}
+	if isLegacyBinding(devConfig, node) {
+		// its DeviceConfig will not touch it, unless it still wants the node
+		return isDriverEnabled(devConfig) && labels.SelectorFromSet(devConfig.Spec.Selector).Matches(labels.Set(node.Labels))
+	}
+	return utils.HasNodeLabelKey(*node, utils.GetDriverTypeNodeLabel(devConfig)) || utils.HasNodeLabelKey(*node, vfioReadyLabel(devConfig))
+}
+
+// nodeWorkRank ranks the evidence that a DeviceConfig owns a node it has work on, strongest first.
+func nodeWorkRank(devConfig *amdv1alpha1.DeviceConfig, node *v1.Node, states *nodeStates) int {
+	driver := utils.HasNodeLabelKey(*node, utils.GetDriverTypeNodeLabel(devConfig))
+	ready := utils.HasNodeLabelKey(*node, vfioReadyLabel(devConfig))
+	switch {
+	case driver && labels.SelectorFromSet(devConfig.Spec.Selector).Matches(labels.Set(node.Labels)):
+		return 0
+	case driver || ready || states.workers[node.Name] != nil:
+		return 1
+	default:
+		// KMM follows the selector of a Module even while its DeviceConfig waits for the node
+		return 2
+	}
 }
 
 // cleanupNode keeps the driver label on the node until cleanup is done, so that it is resumed after an operator restart.
