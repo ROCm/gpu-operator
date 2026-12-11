@@ -555,4 +555,6 @@ After applying this configuration, verify the metrics are being collected:
 
 ## Uninstallation
 
+For VF or PF passthrough, stop the VMs that use the GPUs before you delete the `DeviceConfig`. The GPU Operator does not unbind a GPU from `vfio-pci` while a VM is using it, so deletion waits until those VMs stop. See [Removing passthrough from a node](../kubevirt/kubevirt#removing-passthrough-from-a-node).
+
 Please refer to the [Uninstallation](../uninstallation/uninstallation) document for uninstalling related resources.
