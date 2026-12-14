@@ -142,6 +142,7 @@ const slesPrebuiltDriverImageRepo = "registry.suse.com/third-party/amd/amdgpu-dr
 var slesCSDGAKernel = map[string]string{
 	"15.7": "6.4.0-150700.51",
 	"16.0": "6.12.0-160000.5",
+	"16.1": "6.12.0-160100.8",
 }
 
 // slesPrebuiltDriverImage returns the full prebuilt image reference.

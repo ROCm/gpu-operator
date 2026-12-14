@@ -312,6 +312,26 @@ func TestCreateOutput(t *testing.T) {
 			},
 		},
 		{
+			name: "sles 16.1 dockerfile",
+			config: &Config{
+				OutputFormat: OutputFormatDockerfile,
+				driverType:   utils.DriverTypeContainer,
+				osPrettyName: "SUSE Linux Enterprise Server 16.1",
+				buildArgs: BuildArgs{
+					kernelFullVersion: "6.12.0-160100.9-default",
+					driversVersion:    "31.70.1",
+				},
+			},
+			wantLines: []string{
+				"ARG SUSE_PREBUILT_DRIVER_IMG=registry.suse.com/third-party/amd/amdgpu-driver:sles-16.1-6.12.0-160100.8-default-31.70.1",
+				"FROM registry.suse.com/bci/bci-micro:16.1",
+				"ARG KERNEL_FULL_VERSION=6.12.0-160100.9-default",
+			},
+			unwantSubstrings: []string{
+				"$$",
+			},
+		},
+		{
 			name: "docker-script",
 			config: &Config{
 				OutputFormat: OutputFormatDockerScript,
