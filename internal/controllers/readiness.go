@@ -18,7 +18,9 @@ package controllers
 
 import (
 	"fmt"
+	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 
 	amdv1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
@@ -51,6 +53,52 @@ func deviceConfigReadiness(devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeLi
 		}
 	}
 	return true, conditions.ReadyStatus, ""
+}
+
+// devicePluginReadiness reports whether the device plugin of a VF passthrough DeviceConfig advertises
+// an AMD resource on every selected node. KubeVirt cannot schedule VMs before it does.
+func devicePluginReadiness(devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, devicePlugin *appsv1.DaemonSet) (bool, string, string) {
+	if devConfig.Spec.Driver.DriverType != utils.DriverTypeVFPassthrough || !isDriverEnabled(devConfig) || !devConfig.Spec.DevicePlugin.IsEnabled() {
+		return true, conditions.ReadyStatus, ""
+	}
+	if devicePlugin == nil {
+		return false, conditions.DevicePluginPending, fmt.Sprintf("device plugin is not available on all %d selected nodes", len(nodes.Items))
+	}
+	if devicePlugin.DeletionTimestamp != nil {
+		return false, conditions.DevicePluginPending, "device plugin daemonset is terminating"
+	}
+	if devicePlugin.Status.ObservedGeneration < devicePlugin.Generation {
+		return false, conditions.DevicePluginPending, "device plugin daemonset status has not observed its current generation"
+	}
+	onDelete := devicePlugin.Spec.UpdateStrategy.Type == appsv1.OnDeleteDaemonSetStrategyType
+	if !onDelete && devicePlugin.Status.UpdatedNumberScheduled < int32(len(nodes.Items)) {
+		return false, conditions.DevicePluginPending, "device plugin daemonset is still updating on selected nodes"
+	}
+	if devicePlugin.Status.NumberAvailable < int32(len(nodes.Items)) {
+		return false, conditions.DevicePluginPending, fmt.Sprintf("device plugin is not available on all %d selected nodes", len(nodes.Items))
+	}
+	for _, node := range nodes.Items {
+		if !hasAMDAllocatableResource(devConfig, node) {
+			return false, conditions.DevicePluginPending, fmt.Sprintf("device plugin has not advertised an AMD resource on node %s; check the device-plugin image and logs", node.Name)
+		}
+	}
+	if onDelete {
+		return true, conditions.ReadyStatus, "device plugin is available on selected nodes; OnDelete Ready does not verify the desired image"
+	}
+	return true, conditions.ReadyStatus, ""
+}
+
+func hasAMDAllocatableResource(devConfig *amdv1alpha1.DeviceConfig, node v1.Node) bool {
+	if strategy, ok := devConfig.Spec.DevicePlugin.DevicePluginArguments[utils.ResourceNamingStrategyFlag]; ok && strategy == utils.SingleStrategy {
+		quantity, ok := node.Status.Allocatable[v1.ResourceName("amd.com/gpu")]
+		return ok && quantity.Sign() > 0
+	}
+	for resourceName, quantity := range node.Status.Allocatable {
+		if strings.HasPrefix(string(resourceName), "amd.com/") && quantity.Sign() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // vfioWorkerFailed reports whether a worker pod has failed, including one that is being retried in place.

@@ -680,6 +680,16 @@ func (dcrh *deviceConfigReconcilerHelper) hasSecretReference(secretName string, 
 }
 
 func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, cleanup string) error {
+	const blacklistCondition = "DriverBlacklistIgnored"
+	if dcrh.isOpenShift && devConfig.Spec.Driver.Blacklist != nil && *devConfig.Spec.Driver.Blacklist {
+		meta.SetStatusCondition(&devConfig.Status.Conditions, metav1.Condition{
+			Type: blacklistCondition, Status: metav1.ConditionTrue, Reason: "MachineConfigManaged",
+			ObservedGeneration: devConfig.Generation,
+			Message:            "OpenShift ignores spec.driver.blacklist. Configure the amdgpu blacklist through MCO as described in docs/installation/openshift-olm.md.",
+		})
+	} else {
+		meta.RemoveStatusCondition(&devConfig.Status.Conditions, blacklistCondition)
+	}
 	// fetch DeviceConfig-owned custom resource
 	// then retrieve its status and put it to DeviceConfig's status fields
 	if dcrh.shouldUseKMMOperatorLevel(devConfig) {
@@ -713,6 +723,13 @@ func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Co
 	}
 
 	ready, reason, message := deviceConfigReadiness(devConfig, nodes, dcrh.shouldUseKMMOperatorLevel(devConfig))
+	if ready {
+		devicePlugin, err := dcrh.getDevicePluginForReadiness(ctx, devConfig)
+		if err != nil {
+			return err
+		}
+		ready, reason, message = devicePluginReadiness(devConfig, nodes, devicePlugin)
+	}
 	if cleanup != "" && isVFIOConfig(devConfig) {
 		ready, reason, message = false, conditions.VFIOCleanupPending, cleanup
 	}
@@ -724,6 +741,22 @@ func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Co
 	}
 
 	return nil
+}
+
+// getDevicePluginForReadiness returns the device plugin DaemonSet of a VF passthrough DeviceConfig, or nil when there is none.
+func (dcrh *deviceConfigReconcilerHelper) getDevicePluginForReadiness(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig) (*appsv1.DaemonSet, error) {
+	if devConfig.Spec.Driver.DriverType != utils.DriverTypeVFPassthrough || !isDriverEnabled(devConfig) || !devConfig.Spec.DevicePlugin.IsEnabled() {
+		return nil, nil
+	}
+	devicePlugin := &appsv1.DaemonSet{}
+	err := dcrh.client.Get(ctx, types.NamespacedName{Namespace: devConfig.Namespace, Name: devConfig.Name + utils.DevicePluginNameSuffix}, devicePlugin)
+	if k8serrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch device-plugin daemonset for DeviceConfig %s/%s: %w", devConfig.Namespace, devConfig.Name, err)
+	}
+	return devicePlugin, nil
 }
 
 // getFailedWorker describes a failed load worker on a selected node, or returns "" when there is none.
