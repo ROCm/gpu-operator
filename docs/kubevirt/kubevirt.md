@@ -311,10 +311,10 @@ Stop the VMs that use a node's GPUs before you delete the `DeviceConfig` or remo
 
 What happens to running VMs depends on how the GPU Operator manages the driver:
 
-- **PF passthrough, and VF passthrough where the GPU Operator does not manage the GIM driver through KMM (for example `driver.enable: false`):** the GPU Operator unbinds the GPUs from `vfio-pci` with a worker pod. It never unbinds a GPU while a VM is using it. The cleanup retries until the VMs stop, and deleting the `DeviceConfig` waits.
+- **PF passthrough, VF passthrough when KMM is disabled in the GPU Operator, and a VF `DeviceConfig` changed to `driver.enable: false`:** the GPU Operator unbinds the GPUs it bound from `vfio-pci` with a worker pod. It never unbinds a GPU while a VM is using it. The cleanup retries until the VMs stop, and deleting the `DeviceConfig` waits.
 - **VF passthrough with the GIM driver installed by the GPU Operator through KMM:** KMM unloads the GIM driver, and the VFs disappear. The GPU Operator does not check for running VMs first, so those VMs lose their VFs.
 
-The GPU Operator does not unbind GPUs while another `DeviceConfig` still uses the node.
+The GPU Operator never unbinds GPUs that it did not bind, such as GPUs you bind yourself with `driver.enable: false`. It also leaves GPUs bound on a node that another `DeviceConfig` still uses.
 
 The `DeviceConfig` `Ready` condition names the node where cleanup is waiting. For the cases that use a worker pod, check its logs:
 

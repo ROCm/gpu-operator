@@ -281,7 +281,7 @@ func cleanupMessage(node string, pod *v1.Pod) string {
 	if failedUnloadWorker(pod) {
 		return fmt.Sprintf("VFIO cleanup is waiting on node %s: worker pod %s/%s failed and is retried, see its logs", node, pod.Namespace, pod.Name)
 	}
-	return fmt.Sprintf("VFIO cleanup is pending on node %s, which this DeviceConfig no longer uses", node)
+	return fmt.Sprintf("VFIO cleanup is pending on node %s", node)
 }
 
 // cleanupNodes reverts what the DeviceConfig did on nodes it no longer wants: all of them when it is
