@@ -429,18 +429,6 @@ Create a Machine Config Operator custom resource to add `amdgpu` kernel module i
 
 ```{warning}
 After adding `amdgpu` kernel module to blacklist by using `MachineConfig` custom resource, **the Machine Config Operator will automatically reboot selected nodes.**
-
-VF and PF passthrough also require IOMMU to be enabled in the node firmware and kernel. Add the platform-specific IOMMU arguments to the same `MachineConfig` (use `amd_iommu=on` on AMD hosts or `intel_iommu=on` on Intel hosts; `iommu=pt` is recommended):
-```
-
-For AMD hosts, use `amd_iommu=on` instead of `intel_iommu=on`:
-
-```yaml
-kernelArguments:
-  - iommu=pt
-  - amd_iommu=on
-  - rd.driver.blacklist=amdgpu
-  - modprobe.blacklist=amdgpu
 ```
 
 ```yaml
@@ -451,11 +439,6 @@ metadata:
     machineconfiguration.openshift.io/role: worker
   name: amdgpu-module-blacklist
 spec:
-  kernelArguments:
-    - iommu=pt
-    - intel_iommu=on
-    - rd.driver.blacklist=amdgpu
-    - modprobe.blacklist=amdgpu
   config:
     ignition:
       version: 3.2.0
@@ -467,6 +450,17 @@ spec:
           contents:
             source: "data:text/plain;base64,YmxhY2tsaXN0IGFtZGdwdQo="
 ```
+
+For VF or PF passthrough, IOMMU must also be enabled in the node firmware. Add IOMMU kernel arguments to the same `MachineConfig`:
+
+```yaml
+spec:
+  kernelArguments:
+    - iommu=pt
+    - intel_iommu=on # Intel hosts only
+```
+
+On Intel hosts, `intel_iommu=on` is required. On AMD hosts, no IOMMU kernel argument is required, and `iommu=pt` is recommended.
 
 ### 3. Create DeviceConfig
 
@@ -555,6 +549,6 @@ After applying this configuration, verify the metrics are being collected:
 
 ## Uninstallation
 
-For VF or PF passthrough, stop the VMs that use the GPUs before you delete the `DeviceConfig`. The GPU Operator does not unbind a GPU from `vfio-pci` while a VM is using it, so deletion waits until those VMs stop. See [Removing passthrough from a node](../kubevirt/kubevirt#removing-passthrough-from-a-node).
+For VF or PF passthrough, stop the VMs that use the GPUs before you delete the `DeviceConfig`. Depending on the driver setup, deletion either waits for those VMs or unloads the driver while they still use their GPUs. See [Removing passthrough from a node](../kubevirt/kubevirt#removing-passthrough-from-a-node).
 
 Please refer to the [Uninstallation](../uninstallation/uninstallation) document for uninstalling related resources.
