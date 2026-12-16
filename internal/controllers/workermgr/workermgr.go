@@ -60,8 +60,6 @@ type WorkerMgrAPI interface {
 	Work(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) error
 	// Cleanup cleanup the work on given node
 	Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) error
-	// GetWorkerPod fetches the worker pod info from cluster
-	GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error)
 	// GetWorkReadyLabel get the label key to mark that the work is completed
 	GetWorkReadyLabel(nsn types.NamespacedName) string
 }
@@ -127,20 +125,6 @@ func (w *workerMgr) Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceCo
 
 func (w *workerMgr) GetWorkReadyLabel(nsn types.NamespacedName) string {
 	return fmt.Sprintf(utils.VFIOMountReadyLabelTemplate, nsn.Namespace, nsn.Name)
-}
-
-func (w *workerMgr) GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error) {
-	// get the existing post process worker pod
-	// based on the pod status, determine to do proper action
-	pod := &v1.Pod{}
-	err := w.client.Get(ctx, types.NamespacedName{
-		Namespace: devConfig.Namespace,
-		Name:      w.getPodName(devConfig, node.Name),
-	}, pod)
-	if err != nil {
-		return nil, err
-	}
-	return pod, nil
 }
 
 func (w *workerMgr) getPodName(devConfig *amdv1alpha1.DeviceConfig, nodeName string) string {

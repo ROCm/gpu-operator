@@ -36,7 +36,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -285,6 +287,11 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// DeviceConfig is being deleted
 		err = r.helper.finalizeDeviceConfig(ctx, devConfig, nodes)
 		if errors.Is(err, errCleanupPending) {
+			if isVFIOConfig(devConfig) {
+				if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeReady, devConfig, metav1.ConditionFalse, conditions.VFIOCleanupPending, strings.TrimPrefix(err.Error(), errCleanupPending.Error()+": ")); errSet != nil {
+					logger.Error(fmt.Errorf("failed to set ready condition: %v", errSet), "")
+				}
+			}
 			return ctrl.Result{RequeueAfter: nodeWorkRequeueAfter}, nil
 		}
 		if err != nil {
@@ -306,11 +313,11 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	// Revert the driver setup on nodes this DeviceConfig no longer wants
-	nodeWorkPending, err := r.helper.cleanupNodes(ctx, devConfig, nodes)
+	cleanup, err := r.helper.cleanupNodes(ctx, devConfig, nodes)
 	if err != nil {
 		return res, fmt.Errorf("failed to clean up nodes for DeviceConfig %s: %v", req.NamespacedName, err)
 	}
-	cleanupPending := nodeWorkPending
+	nodeWorkPending := cleanup != ""
 
 	// Validate device config
 	result := r.helper.validateDeviceConfig(ctx, devConfig)
@@ -333,10 +340,14 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeError, devConfig, metav1.ConditionTrue, conditions.NoMatchingNodes, msg); errSet != nil {
 			logger.Error(fmt.Errorf("failed to set error condition: %v", errSet), "")
 		}
-		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeReady, devConfig, metav1.ConditionFalse, conditions.NoMatchingNodes, msg); errSet != nil {
+		readyReason, readyMsg := conditions.NoMatchingNodes, msg
+		if nodeWorkPending && isVFIOConfig(devConfig) {
+			readyReason, readyMsg = conditions.VFIOCleanupPending, cleanup
+		}
+		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeReady, devConfig, metav1.ConditionFalse, readyReason, readyMsg); errSet != nil {
 			logger.Error(fmt.Errorf("failed to set ready condition: %v", errSet), "")
 		}
-		if cleanupPending {
+		if nodeWorkPending {
 			return ctrl.Result{RequeueAfter: nodeWorkRequeueAfter}, nil
 		}
 		return ctrl.Result{}, nil
@@ -427,7 +438,7 @@ func (r *DeviceConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return finalRes, fmt.Errorf("failed to handle remediation workflow for DeviceConfig %s: %v", req.NamespacedName, err)
 	}
 
-	err = r.helper.buildDeviceConfigStatus(ctx, devConfig, nodes, cleanupPending)
+	err = r.helper.buildDeviceConfigStatus(ctx, devConfig, nodes, cleanup)
 	if err != nil {
 		return finalRes, fmt.Errorf("failed to build status for DeviceConfig %s: %v", req.NamespacedName, err)
 	}
@@ -448,13 +459,13 @@ type deviceConfigReconcilerHelperAPI interface {
 	validateNodeAssignments(namespacedName string, nodes *v1.NodeList) error
 	updateNodeAssignments(namespacedName string, nodes *v1.NodeList, isFinalizer bool)
 	getDeviceConfigOwnedKMMModule(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig) (*kmmv1beta1.Module, error)
-	buildDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, cleanupPending bool) error
+	buildDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, cleanup string) error
 	updateDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig) error
 	finalizeDeviceConfig(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) error
 	findDeviceConfigsForSecret(ctx context.Context, secret client.Object) []reconcile.Request
 	findDeviceConfigsForNMC(ctx context.Context, nmc client.Object) []reconcile.Request
 	setFinalizer(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig) error
-	cleanupNodes(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) (bool, error)
+	cleanupNodes(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) (string, error)
 	loadVFIO(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) (bool, error)
 	handleKMMModule(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) error
 	handleDevicePlugin(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) error
@@ -668,7 +679,7 @@ func (dcrh *deviceConfigReconcilerHelper) hasSecretReference(secretName string, 
 	return false
 }
 
-func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, cleanupPending bool) error {
+func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList, cleanup string) error {
 	// fetch DeviceConfig-owned custom resource
 	// then retrieve its status and put it to DeviceConfig's status fields
 	if dcrh.shouldUseKMMOperatorLevel(devConfig) {
@@ -693,18 +704,17 @@ func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Co
 
 	// Successfully processed the config
 	devConfig.Status.ObservedGeneration = devConfig.Generation
-	if failedNode, err := dcrh.getFailedWorkerNode(ctx, devConfig, nodes); err != nil {
+	if message, err := dcrh.getFailedWorker(ctx, devConfig, nodes); err != nil {
 		return err
-	} else if failedNode != "" {
-		message := fmt.Sprintf("VFIO worker failed on node %s", failedNode)
+	} else if message != "" {
 		dcrh.conditionUpdater.SetErrorCondition(devConfig, metav1.ConditionTrue, conditions.VFIOWorkerFailed, message)
 		dcrh.conditionUpdater.SetReadyCondition(devConfig, metav1.ConditionFalse, conditions.VFIOWorkerFailed, message)
 		return nil
 	}
 
 	ready, reason, message := deviceConfigReadiness(devConfig, nodes, dcrh.shouldUseKMMOperatorLevel(devConfig))
-	if cleanupPending && isVFIOConfig(devConfig) {
-		ready, reason, message = false, conditions.VFIOCleanupPending, "VFIO cleanup is pending on nodes this DeviceConfig no longer uses"
+	if cleanup != "" && isVFIOConfig(devConfig) {
+		ready, reason, message = false, conditions.VFIOCleanupPending, cleanup
 	}
 	dcrh.conditionUpdater.DeleteErrorCondition(devConfig)
 	if ready {
@@ -716,21 +726,31 @@ func (dcrh *deviceConfigReconcilerHelper) buildDeviceConfigStatus(ctx context.Co
 	return nil
 }
 
-func (dcrh *deviceConfigReconcilerHelper) getFailedWorkerNode(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) (string, error) {
+// getFailedWorker describes a failed load worker on a selected node, or returns "" when there is none.
+// Workers from an earlier boot are skipped: loadVFIOOnNode replaces them.
+func (dcrh *deviceConfigReconcilerHelper) getFailedWorker(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, nodes *v1.NodeList) (string, error) {
 	if !isVFIOConfig(devConfig) || !isDriverEnabled(devConfig) {
 		return "", nil
 	}
+	pods := &v1.PodList{}
+	if err := dcrh.client.List(ctx, pods, client.InNamespace(devConfig.Namespace), client.MatchingLabels{utils.WorkerActionLabelKey: utils.LoadVFIOAction}); err != nil {
+		return "", fmt.Errorf("failed to list VFIO workers: %w", err)
+	}
+	workers := map[string]*v1.Pod{}
+	for i := range pods.Items {
+		if pod := &pods.Items[i]; metav1.IsControlledBy(pod, devConfig) {
+			workers[pod.Spec.NodeName] = pod
+		}
+	}
 	for _, node := range nodes.Items {
-		pod, err := dcrh.kmmPostProcessor.GetWorkerPod(ctx, devConfig, &node)
-		if k8serrors.IsNotFound(err) {
+		pod := workers[node.Name]
+		if pod == nil || !vfioWorkerFailed(pod) {
 			continue
 		}
-		if err != nil {
-			return "", fmt.Errorf("failed to fetch VFIO worker pod on node %s: %w", node.Name, err)
+		if bootID := node.Status.NodeInfo.BootID; bootID != "" && pod.Annotations[workermgr.VFIOBootIDAnnotation] != bootID {
+			continue
 		}
-		if vfioWorkerFailed(pod) {
-			return node.Name, nil
-		}
+		return fmt.Sprintf("VFIO worker pod %s/%s failed on node %s and is retried, see its logs; this clears once it succeeds", pod.Namespace, pod.Name, node.Name), nil
 	}
 	return "", nil
 }
@@ -1076,12 +1096,12 @@ func (dcrh *deviceConfigReconcilerHelper) finalizeDeviceConfig(ctx context.Conte
 	}
 
 	// release the devices on every node before removing the driver
-	cleanupPending, err := dcrh.cleanupNodes(ctx, devConfig, nil)
+	cleanup, err := dcrh.cleanupNodes(ctx, devConfig, nil)
 	if err != nil {
 		return fmt.Errorf("failed to clean up nodes: %w", err)
 	}
-	if cleanupPending && !dcrh.shouldUseKMMOperatorLevel(devConfig) {
-		return errCleanupPending
+	if cleanup != "" && !dcrh.shouldUseKMMOperatorLevel(devConfig) {
+		return fmt.Errorf("%w: %s", errCleanupPending, cleanup)
 	}
 
 	// finalize KMM CR of managing out-of-tree kernel module
@@ -1116,8 +1136,11 @@ func (dcrh *deviceConfigReconcilerHelper) finalizeDeviceConfig(ctx context.Conte
 			if err != nil {
 				return err
 			}
-			if cleanupPending || len(kmmNodes) > 0 {
-				return errCleanupPending
+			if cleanup != "" {
+				return fmt.Errorf("%w: %s", errCleanupPending, cleanup)
+			}
+			if len(kmmNodes) > 0 {
+				return fmt.Errorf("%w: KMM has not unloaded the driver on node %s", errCleanupPending, slices.Sorted(maps.Keys(kmmNodes))[0])
 			}
 			if !isDriverEnabled(devConfig) {
 				// driver disabled mode won't have KMM CR created

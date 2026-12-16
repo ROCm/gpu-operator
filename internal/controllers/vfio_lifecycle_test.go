@@ -274,7 +274,7 @@ func (l *lifecycle) run() bool {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return cleanup || load
+	return cleanup != "" || load
 }
 
 // settle runs reconciles until nothing changes, letting every worker pod succeed.
@@ -487,30 +487,36 @@ func TestVFIOLoadWaitsForKMM(t *testing.T) {
 
 // With only the driver label left, the desired state decides between loading and cleaning up.
 func TestDriverLabelAloneNeverLoadsUnwantedNode(t *testing.T) {
-	for _, driverType := range []string{utils.DriverTypePFPassthrough, utils.DriverTypeVFPassthrough} {
-		for name, change := range map[string]func(*lifecycle){
-			"deleting":     func(l *lifecycle) { l.delete() },
-			"disabled":     func(l *lifecycle) { l.config.Spec.Driver.Enable = ptr.To(false) },
-			"not selected": func(l *lifecycle) { delete(l.nodes["a"].Labels, "selected") },
-		} {
-			t.Run(driverType+" "+name, func(t *testing.T) {
-				l := newLifecycle(t, driverType, testNode("a", testDriverLabel, testKMMLabel))
-				change(l)
-				l.helper.kmmWatchEnabled = false // the user loads GIM, so every driver type uses a worker
-				for range 10 {
-					if _, err := l.helper.cleanupNodes(context.Background(), l.config, l.selected()); err != nil {
-						t.Fatal(err)
+	for _, watch := range []bool{false, true} {
+		for _, driverType := range []string{utils.DriverTypePFPassthrough, utils.DriverTypeVFPassthrough} {
+			for name, change := range map[string]func(*lifecycle){
+				"deleting":     func(l *lifecycle) { l.delete() },
+				"disabled":     func(l *lifecycle) { l.config.Spec.Driver.Enable = ptr.To(false) },
+				"not selected": func(l *lifecycle) { delete(l.nodes["a"].Labels, "selected") },
+			} {
+				t.Run(fmt.Sprintf("kmm %v %s %s", watch, driverType, name), func(t *testing.T) {
+					l := newLifecycle(t, driverType, testNode("a", testDriverLabel, testKMMLabel))
+					change(l)
+					l.helper.kmmWatchEnabled = watch // without KMM the user loads GIM, so every driver type uses a worker
+					for range 10 {
+						if _, err := l.helper.cleanupNodes(context.Background(), l.config, l.selected()); err != nil {
+							t.Fatal(err)
+						}
+						if l.config.DeletionTimestamp == nil {
+							l.run()
+						}
+						for _, pod := range l.pods {
+							pod.Status.Phase = v1.PodSucceeded
+						}
 					}
-					if l.config.DeletionTimestamp == nil {
-						l.run()
+					if watch && driverType == utils.DriverTypeVFPassthrough && name != "disabled" {
+						l.wantCreated() // KMM unloads GIM, and with it the VFs
+					} else {
+						l.wantCreated(utils.UnloadVFIOAction)
 					}
-					for _, pod := range l.pods {
-						pod.Status.Phase = v1.PodSucceeded
-					}
-				}
-				l.wantCreated(utils.UnloadVFIOAction)
-				l.wantLabels("a", map[string]bool{testReadyLabel: false, testDriverLabel: false})
-			})
+					l.wantLabels("a", map[string]bool{testReadyLabel: false, testDriverLabel: false})
+				})
+			}
 		}
 	}
 }
@@ -797,8 +803,11 @@ func TestDeviceConfigDeleteCleansUpWithoutModule(t *testing.T) {
 }
 
 func TestPendingNodeWorkIsRetriedAndReported(t *testing.T) {
-	for _, tt := range []struct{ cleanup, load bool }{{false, false}, {true, false}, {false, true}} {
-		t.Run(fmt.Sprintf("cleanup %v load %v", tt.cleanup, tt.load), func(t *testing.T) {
+	for _, tt := range []struct {
+		cleanup string
+		load    bool
+	}{{"", false}, {"pending", false}, {"", true}} {
+		t.Run(fmt.Sprintf("cleanup %q load %v", tt.cleanup, tt.load), func(t *testing.T) {
 			l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"))
 			m := NewMockdeviceConfigReconcilerHelperAPI(gomock.NewController(t))
 			e, any := m.EXPECT(), gomock.Any()
@@ -826,7 +835,7 @@ func TestPendingNodeWorkIsRetriedAndReported(t *testing.T) {
 			reconciler := &DeviceConfigReconciler{Client: l.lifecycleClient, helper: m}
 			reconciler.once.Do(func() {})
 			result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "test", Name: "dc"}})
-			if err != nil || (result.RequeueAfter > 0) != (tt.cleanup || tt.load) {
+			if err != nil || (result.RequeueAfter > 0) != (tt.cleanup != "" || tt.load) {
 				t.Fatalf("result %+v, err %v", result, err)
 			}
 		})
@@ -836,7 +845,7 @@ func TestPendingNodeWorkIsRetriedAndReported(t *testing.T) {
 		utils.DriverTypeContainer:     metav1.ConditionTrue,
 	} {
 		l := newLifecycle(t, driverType, boundNode("a"))
-		if err := l.helper.buildDeviceConfigStatus(context.Background(), l.config, &v1.NodeList{}, true); err != nil {
+		if err := l.helper.buildDeviceConfigStatus(context.Background(), l.config, &v1.NodeList{}, "pending"); err != nil {
 			t.Fatal(err)
 		}
 		if got := l.helper.conditionUpdater.GetReadyCondition(l.config); got.Status != want {
@@ -1060,7 +1069,7 @@ func TestReconcileNodeWorkOrder(t *testing.T) {
 			calls := []any{helper.EXPECT().validateNodeAssignments("test/dc", gomock.Any()).Return(tt.conflict)}
 			if tt.expectCleanup {
 				calls = append(calls,
-					helper.EXPECT().cleanupNodes(gomock.Any(), l.config, gomock.Any()).Return(true, nil),
+					helper.EXPECT().cleanupNodes(gomock.Any(), l.config, gomock.Any()).Return("pending", nil),
 					helper.EXPECT().validateDeviceConfig(gomock.Any(), l.config).Return(tt.invalid))
 			}
 			if tt.expectClaim {
@@ -1089,5 +1098,141 @@ func TestNodeAssignmentsRelease(t *testing.T) {
 	want := map[string]string{"b": "test/dc", "c": "test/other"}
 	if fmt.Sprint(l.helper.nodeAssignments) != fmt.Sprint(want) {
 		t.Fatalf("assignments %v, want %v", l.helper.nodeAssignments, want)
+	}
+}
+
+func TestNodeWorkStatusNamesNode(t *testing.T) {
+	ready := func(l *lifecycle) metav1.Condition {
+		return *l.helper.conditionUpdater.GetReadyCondition(l.configs["dc"])
+	}
+	// failUnload leaves node a with a failed unload worker, the state a busy IOMMU group causes
+	failUnload := func(l *lifecycle) {
+		t.Helper()
+		for range 3 {
+			if _, err := l.helper.cleanupNodes(context.Background(), l.config, l.selected()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l.wantCreated(utils.UnloadVFIOAction)
+		l.pods["worker-dc-a"].Status.Phase = v1.PodFailed
+	}
+	wantMessage := func(t *testing.T, cond metav1.Condition, reason string, parts ...string) {
+		t.Helper()
+		if cond.Reason != reason {
+			t.Fatalf("reason %q, want %q (message %q)", cond.Reason, reason, cond.Message)
+		}
+		for _, part := range parts {
+			if !strings.Contains(cond.Message, part) {
+				t.Fatalf("message %q does not contain %q", cond.Message, part)
+			}
+		}
+	}
+
+	t.Run("dropped node with a failed worker", func(t *testing.T) {
+		l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"), boundNode("b"))
+		delete(l.nodes["a"].Labels, "selected")
+		failUnload(l)
+		cleanup, err := l.helper.cleanupNodes(context.Background(), l.config, l.selected())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.helper.buildDeviceConfigStatus(context.Background(), l.config, &v1.NodeList{}, cleanup); err != nil {
+			t.Fatal(err)
+		}
+		wantMessage(t, *l.helper.conditionUpdater.GetReadyCondition(l.config), conditions.VFIOCleanupPending, "node a", "test/worker-dc-a failed")
+	})
+	t.Run("no selected nodes", func(t *testing.T) {
+		l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"))
+		delete(l.nodes["a"].Labels, "selected")
+		failUnload(l)
+		if _, err := l.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		wantMessage(t, ready(l), conditions.VFIOCleanupPending, "node a", "test/worker-dc-a failed")
+	})
+	t.Run("deleting", func(t *testing.T) {
+		l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"))
+		l.delete()
+		failUnload(l)
+		if res, err := l.reconcile(); err != nil || res.RequeueAfter == 0 {
+			t.Fatalf("result %+v, err %v", res, err)
+		}
+		wantMessage(t, ready(l), conditions.VFIOCleanupPending, "node a", "test/worker-dc-a failed")
+		if msg := ready(l).Message; strings.HasPrefix(msg, errCleanupPending.Error()) {
+			t.Fatalf("message %q repeats the error", msg)
+		}
+	})
+	t.Run("deleting while KMM still tracks a deleted node", func(t *testing.T) {
+		l := newLifecycle(t, utils.DriverTypeVFPassthrough)
+		l.setKMM("gone", "gim", "gim")
+		l.delete()
+		if _, err := l.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if l.configs["dc"] == nil {
+			t.Fatal("finalized while KMM still tracks the module")
+		}
+		wantMessage(t, ready(l), conditions.VFIOCleanupPending, "KMM has not unloaded the driver on node gone")
+		delete(l.nmcs, "gone")
+		if _, err := l.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if l.configs["dc"] != nil {
+			t.Fatal("DeviceConfig was not finalized")
+		}
+	})
+	t.Run("failed load worker", func(t *testing.T) {
+		for name, tt := range map[string]struct {
+			nodeBoot, podBoot string
+			want              bool
+		}{
+			"current boot":        {nodeBoot: "boot-1", podBoot: "boot-1", want: true},
+			"earlier boot":        {nodeBoot: "boot-2", podBoot: "boot-1"},
+			"node boot not known": {nodeBoot: "", podBoot: "boot-1", want: true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				l := newLifecycle(t, utils.DriverTypePFPassthrough, testNode("a", testDriverLabel))
+				l.nodes["a"].Status.NodeInfo.BootID = tt.nodeBoot
+				l.addWorker("a", utils.LoadVFIOAction, v1.PodFailed).Annotations[workermgr.VFIOBootIDAnnotation] = tt.podBoot
+				l.addWorker("b", utils.UnloadVFIOAction, v1.PodFailed) // not selected, so not a load failure
+				message, err := l.helper.getFailedWorker(context.Background(), l.config, l.selected())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(message, "test/worker-dc-a failed on node a"); got != tt.want {
+					t.Fatalf("message %q, want reported %v", message, tt.want)
+				}
+			})
+		}
+	})
+}
+
+func TestVFIOCleanupResumesAfterRestart(t *testing.T) {
+	l := newLifecycle(t, utils.DriverTypePFPassthrough, boundNode("a"))
+	delete(l.nodes["a"].Labels, "selected")
+	l.run()
+	l.run()
+	l.wantCreated(utils.UnloadVFIOAction)
+
+	// a restarted operator starts with no memory, only the cluster state
+	restarted := *l.helper
+	restarted.nodeAssignments = map[string]string{}
+	restarted.conditionUpdater = conditions.NewDeviceConfigConditionMgr()
+	l.helper = &restarted
+	configs, err := l.helper.listDeviceConfigs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.helper.buildNodeAssignments(context.Background(), configs); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.helper.nodeAssignments["a"]; got != "test/dc" {
+		t.Fatalf("node a assigned to %q after restart", got)
+	}
+	l.settle()
+	l.wantCreated(utils.UnloadVFIOAction) // the existing worker is reused
+	l.wantLabels("a", map[string]bool{testReadyLabel: false, testDriverLabel: false})
+	if _, ok := l.helper.nodeAssignments["a"]; ok {
+		t.Fatal("node a still assigned after cleanup")
 	}
 }

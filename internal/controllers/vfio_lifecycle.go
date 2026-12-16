@@ -272,25 +272,37 @@ func (dcrh *deviceConfigReconcilerHelper) loadVFIOOnNode(ctx context.Context, de
 	return true, nil
 }
 
+func failedUnloadWorker(pod *v1.Pod) bool {
+	return pod != nil && pod.Labels[utils.WorkerActionLabelKey] == utils.UnloadVFIOAction && vfioWorkerFailed(pod)
+}
+
+// cleanupMessage says where cleanup waits, naming a failed unload worker so users find its logs.
+func cleanupMessage(node string, pod *v1.Pod) string {
+	if failedUnloadWorker(pod) {
+		return fmt.Sprintf("VFIO cleanup is waiting on node %s: worker pod %s/%s failed and is retried, see its logs", node, pod.Namespace, pod.Name)
+	}
+	return fmt.Sprintf("VFIO cleanup is pending on node %s, which this DeviceConfig no longer uses", node)
+}
+
 // cleanupNodes reverts what the DeviceConfig did on nodes it no longer wants: all of them when it is
 // deleted or its driver is disabled, otherwise those outside its selector.
-// It reports whether cleanup is still pending on any of them.
-func (dcrh *deviceConfigReconcilerHelper) cleanupNodes(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, selected *v1.NodeList) (bool, error) {
+// It returns why cleanup is still pending, preferring a node with a failed worker, or "" when it is done.
+func (dcrh *deviceConfigReconcilerHelper) cleanupNodes(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, selected *v1.NodeList) (string, error) {
 	deleting := devConfig.GetDeletionTimestamp() != nil
 	wanted := map[string]bool{}
 	if !deleting && isDriverEnabled(devConfig) {
 		wanted = nodeNames(selected)
 		if len(wanted) == 0 {
 			if err := dcrh.releaseModuleNodes(ctx, devConfig); err != nil {
-				return false, err
+				return "", err
 			}
 		}
 	}
 	states, err := dcrh.getNodeStates(ctx, devConfig)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	pending := false
+	message, failed := "", false
 	var errs []error
 	claimed := nodeNames(selected)
 	for i := range states.nodes {
@@ -301,14 +313,18 @@ func (dcrh *deviceConfigReconcilerHelper) cleanupNodes(ctx context.Context, devC
 		if wanted[node.Name] {
 			continue
 		}
+		// read the worker before cleanupNode retries it
+		pod := states.workers[node.Name]
 		nodePending, err := dcrh.cleanupNode(ctx, devConfig, node, states)
-		pending = pending || nodePending
+		if nodePending && (message == "" || !failed && failedUnloadWorker(pod)) {
+			message, failed = cleanupMessage(node.Name, pod), failedUnloadWorker(pod)
+		}
 		errs = append(errs, err)
 	}
 	if !deleting {
 		dcrh.releaseNodeAssignments(devConfig, claimed)
 	}
-	return pending, errors.Join(errs...)
+	return message, errors.Join(errs...)
 }
 
 // releaseNodeAssignments gives up the nodes that a DeviceConfig neither selects nor has work on.

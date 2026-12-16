@@ -85,21 +85,6 @@ func (mr *MockWorkerMgrAPIMockRecorder) GetWorkReadyLabel(nsn any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkReadyLabel", reflect.TypeOf((*MockWorkerMgrAPI)(nil).GetWorkReadyLabel), nsn)
 }
 
-// GetWorkerPod mocks base method.
-func (m *MockWorkerMgrAPI) GetWorkerPod(ctx context.Context, devConfig *v1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetWorkerPod", ctx, devConfig, node)
-	ret0, _ := ret[0].(*v1.Pod)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetWorkerPod indicates an expected call of GetWorkerPod.
-func (mr *MockWorkerMgrAPIMockRecorder) GetWorkerPod(ctx, devConfig, node any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkerPod", reflect.TypeOf((*MockWorkerMgrAPI)(nil).GetWorkerPod), ctx, devConfig, node)
-}
-
 // Work mocks base method.
 func (m *MockWorkerMgrAPI) Work(ctx context.Context, devConfig *v1alpha1.DeviceConfig, node *v1.Node) error {
 	m.ctrl.T.Helper()
