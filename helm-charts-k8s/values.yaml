@@ -125,6 +125,8 @@ deviceConfig:
       enableDevicePlugin: true
       # -- device plugin image
       devicePluginImage: rocm/k8s-device-plugin:latest
+      # -- Override the device plugin executable and initial arguments; defaults to ["./k8s-device-plugin"] in /root
+      devicePluginCommand: []
       # -- device plugin image pull policy
       devicePluginImagePullPolicy: IfNotPresent
       # -- device plugin tolerations

@@ -325,6 +325,11 @@ func (in *DevicePluginSpec) DeepCopyInto(out *DevicePluginSpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.DevicePluginCommand != nil {
+		in, out := &in.DevicePluginCommand, &out.DevicePluginCommand
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.DevicePluginTolerations != nil {
 		in, out := &in.DevicePluginTolerations, &out.DevicePluginTolerations
 		*out = make([]v1.Toleration, len(*in))

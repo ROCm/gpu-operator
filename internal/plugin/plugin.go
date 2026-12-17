@@ -105,7 +105,11 @@ func (dp *devicePlugin) SetDevicePluginAsDesired(ds *appsv1.DaemonSet, devConfig
 		kubeletDevicePluginsDir = devConfig.Spec.DevicePlugin.KubeletSocketPath
 	}
 
-	commandArgs := "./k8s-device-plugin -logtostderr=true -stderrthreshold=INFO -v=5 -pulse=30"
+	command := devConfig.Spec.DevicePlugin.DevicePluginCommand
+	if len(command) == 0 {
+		command = []string{"./k8s-device-plugin"}
+	}
+	args := []string{"-logtostderr=true", "-stderrthreshold=INFO", "-v=5", "-pulse=30"}
 
 	devicePluginArguments := devConfig.Spec.DevicePlugin.DevicePluginArguments
 
@@ -120,11 +124,12 @@ func (dp *devicePlugin) SetDevicePluginAsDesired(ds *appsv1.DaemonSet, devConfig
 		}
 	}
 
+	var customArgs []string
 	for key, val := range devicePluginArguments {
-		commandArgs += " -" + key + "=" + val
+		customArgs = append(customArgs, "-"+key+"="+val)
 	}
-
-	command := []string{"sh", "-c", commandArgs}
+	sort.Strings(customArgs)
+	args = append(args, customArgs...)
 
 	nodeSelector := map[string]string{}
 	for key, val := range devConfig.Spec.Selector {
@@ -194,6 +199,7 @@ func (dp *devicePlugin) SetDevicePluginAsDesired(ds *appsv1.DaemonSet, devConfig
 						Name:            "device-plugin",
 						WorkingDir:      "/root",
 						Command:         command,
+						Args:            args,
 						Image:           devicePluginImage,
 						SecurityContext: &v1.SecurityContext{Privileged: ptr.To(true)},
 						VolumeMounts: []v1.VolumeMount{

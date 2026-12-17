@@ -462,6 +462,10 @@ type DevicePluginSpec struct {
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]+(?:[._-][a-z0-9]+)*(:[0-9]+)?)(/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[a-z0-9._-]+)?(?:@[a-zA-Z0-9]+:[a-f0-9]+)?$`
 	DevicePluginImage string `json:"devicePluginImage,omitempty"`
 
+	// device plugin command overrides the executable and its initial arguments; defaults to ["./k8s-device-plugin"]
+	// +optional
+	DevicePluginCommand []string `json:"devicePluginCommand,omitempty"`
+
 	// image pull policy for device plugin
 	//+operator-sdk:csv:customresourcedefinitions:type=spec,displayName="DevicePluginImagePullPolicy",xDescriptors={"urn:alm:descriptor:com.amd.deviceconfigs:DevicePluginImagePullPolicy"}
 	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
