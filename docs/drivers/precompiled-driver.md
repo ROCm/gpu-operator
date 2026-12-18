@@ -31,6 +31,7 @@ KMM looks for driver images based on tags, the controller will use these methods
 | `Red Hat Enterprise Linux CoreOS 9.6.20250916-0 (Plow)` | `coreos` | `9.6` |
 | `SUSE Linux Enterprise Server 15 SP7` | `sles` | `15.7` |
 | `SUSE Linux Enterprise Server 16.0` | `sles` | `16.0` |
+| `SUSE Linux Enterprise Server 16.1` | `sles` | `16.1` |
 
 | OS | Tag Format | Example Image Tag |
 | ---- | ------------ | ------------------- |

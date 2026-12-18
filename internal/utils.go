@@ -250,6 +250,7 @@ var slesMajorMinorRegexp = regexp.MustCompile(`(\d+)\.(\d+)`)
 var slesDefaultDriverVersions = map[string]string{
 	"15.7": "31.30",
 	"16.0": "31.30",
+	"16.1": "31.70.1",
 }
 
 var (

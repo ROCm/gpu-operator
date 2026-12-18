@@ -394,6 +394,12 @@ func TestSLESDefaultDriverVersionsMapper(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			name:     "SLES 16.1",
+			osImage:  "SUSE Linux Enterprise Server 16.1",
+			expected: "31.70.1",
+			wantErr:  false,
+		},
+		{
 			name:    "SLES 15 SP6 unsupported",
 			osImage: "SUSE Linux Enterprise Server 15 SP6",
 			wantErr: true,
@@ -464,6 +470,13 @@ func TestValidateSLESDriverVersion(t *testing.T) {
 			name:           "valid version for SLES 16.0",
 			osImage:        "SUSE Linux Enterprise Server 16.0",
 			driverVersion:  "31.10",
+			registryStatus: http.StatusOK,
+			wantErr:        false,
+		},
+		{
+			name:           "valid version for SLES 16.1",
+			osImage:        "SUSE Linux Enterprise Server 16.1",
+			driverVersion:  "31.70.1",
 			registryStatus: http.StatusOK,
 			wantErr:        false,
 		},
