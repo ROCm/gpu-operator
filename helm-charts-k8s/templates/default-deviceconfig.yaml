@@ -144,6 +144,11 @@ spec:
     devicePluginImage: {{ . }}
     {{- end }}
 
+    {{- with .devicePluginCommand }}
+    devicePluginCommand:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+
     {{- with .devicePluginImagePullPolicy }}
     devicePluginImagePullPolicy: {{ . }}
     {{- end }}

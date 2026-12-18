@@ -33,6 +33,7 @@ limitations under the License.
 package plugin
 
 import (
+	"reflect"
 	"testing"
 
 	amdv1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
@@ -55,6 +56,70 @@ func TestPlugin(t *testing.T) {
 	Expect(err).NotTo(HaveOccurred())
 
 	RunSpecs(t, "Plugin Suite")
+}
+
+func TestDevicePluginCommand(t *testing.T) {
+	testScheme, err := test.TestScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		command    []string
+		driverType string
+		flags      map[string]string
+		wantArgs   []string
+	}{
+		{name: "default command"},
+		{name: "empty command uses default", command: []string{}},
+		{
+			name:    "absolute command with literal flags",
+			command: []string{"/usr/local/bin/k8s-device-plugin"},
+			flags: map[string]string{
+				"v": "9", "resource_naming_strategy": "single",
+				"custom": "value with spaces; $(echo literal)",
+			},
+			wantArgs: []string{"-custom=value with spaces; $(echo literal)", "-resource_naming_strategy=single", "-v=9"},
+		},
+		{
+			name:       "wrapper command preserves passthrough defaults",
+			command:    []string{"/usr/bin/env", "MODE=test", "/usr/local/bin/k8s-device-plugin"},
+			driverType: utils.DriverTypeVFPassthrough,
+			wantArgs:   []string{"-resource_naming_strategy=mixed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dp := &devicePlugin{scheme: testScheme}
+			ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: "test-namespace"}}
+			devConfig := &amdv1alpha1.DeviceConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-config", Namespace: "test-namespace"},
+				Spec: amdv1alpha1.DeviceConfigSpec{
+					DevicePlugin: amdv1alpha1.DevicePluginSpec{
+						DevicePluginCommand: tc.command, DevicePluginArguments: tc.flags,
+					},
+				},
+			}
+			devConfig.Spec.Driver.DriverType = tc.driverType
+			if err := dp.SetDevicePluginAsDesired(ds, devConfig); err != nil {
+				t.Fatal(err)
+			}
+			container := ds.Spec.Template.Spec.Containers[0]
+			wantCommand := tc.command
+			if len(wantCommand) == 0 {
+				wantCommand = []string{"./k8s-device-plugin"}
+			}
+			if !reflect.DeepEqual(container.Command, wantCommand) {
+				t.Fatalf("Command = %q, want %q", container.Command, wantCommand)
+			}
+			wantArgs := append([]string{"-logtostderr=true", "-stderrthreshold=INFO", "-v=5", "-pulse=30"}, tc.wantArgs...)
+			if !reflect.DeepEqual(container.Args, wantArgs) {
+				t.Fatalf("Args = %q, want %q", container.Args, wantArgs)
+			}
+			if container.WorkingDir != "/root" {
+				t.Fatalf("WorkingDir = %q, want /root", container.WorkingDir)
+			}
+		})
+	}
 }
 
 var _ = Describe("SetDevicePluginAsDesired", func() {

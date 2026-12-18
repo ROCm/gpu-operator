@@ -16,6 +16,10 @@ To start the Device Plugin along with the GPU Operator configure fields under th
     # default value is rocm/k8s-device-plugin:latest
     devicePluginImage: rocm/k8s-device-plugin:latest
 
+    # Optional executable override; defaults to ["./k8s-device-plugin"] in /root.
+    # Use an absolute path for images with a different binary location.
+    devicePluginCommand: ["/usr/local/bin/k8s-device-plugin"]
+
     # The device plugin arguments is used to pass supported flags and their values while starting device plugin daemonset
     devicePluginArguments:
       resource_naming_strategy: single
@@ -64,6 +68,7 @@ steps, see the [Node Labeller guide](node-labeller.md).
 | --- | --- |
 | **EnableDevicePlugin** | Enable/Disable device plugin with True/False. Cannot be enabled simultaneously with DRA driver. |
 | **DevicePluginImage** | Device plugin image |
+| **DevicePluginCommand** | Executable and initial arguments as a string list. Defaults to `["./k8s-device-plugin"]`, with working directory `/root`. |
 | **DevicePluginImagePullPolicy** | One of Always, Never, IfNotPresent. |
 | **NodeLabellerImage** | Node labeller image |
 | **NodeLabellerImagePullPolicy** | One of Always, Never, IfNotPresent. |
@@ -72,6 +77,14 @@ steps, see the [Node Labeller guide](node-labeller.md).
 | **NodeLabellerArguments** | The flags to pass on to Node Labeller |
 
 </br>
+
+`devicePluginCommand` overrides the image's ENTRYPOINT. Default flags
+(`-logtostderr=true -stderrthreshold=INFO -v=5 -pulse=30`) and
+`devicePluginArguments` are appended as container arguments, without shell
+interpretation. When using Helm, set
+`deviceConfig.spec.devicePlugin.devicePluginCommand` to the same string list.
+Upgrade the DeviceConfig CRD as well as the operator image before using this
+field; older schemas may prune it.
 
 1. Both the `ImagePullPolicy` fields default to `Always` if `:latest` tag is specified on the respective Image, or defaults to `IfNotPresent` otherwise. This is default k8s behaviour for `ImagePullPolicy`
 
