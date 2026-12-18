@@ -63,17 +63,17 @@ func (m *MockdeviceConfigReconcilerHelperAPI) EXPECT() *MockdeviceConfigReconcil
 }
 
 // buildDeviceConfigStatus mocks base method.
-func (m *MockdeviceConfigReconcilerHelperAPI) buildDeviceConfigStatus(ctx context.Context, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList) error {
+func (m *MockdeviceConfigReconcilerHelperAPI) buildDeviceConfigStatus(ctx context.Context, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList, cleanup string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "buildDeviceConfigStatus", ctx, devConfig, nodes)
+	ret := m.ctrl.Call(m, "buildDeviceConfigStatus", ctx, devConfig, nodes, cleanup)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // buildDeviceConfigStatus indicates an expected call of buildDeviceConfigStatus.
-func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) buildDeviceConfigStatus(ctx, devConfig, nodes any) *gomock.Call {
+func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) buildDeviceConfigStatus(ctx, devConfig, nodes, cleanup any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "buildDeviceConfigStatus", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).buildDeviceConfigStatus), ctx, devConfig, nodes)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "buildDeviceConfigStatus", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).buildDeviceConfigStatus), ctx, devConfig, nodes, cleanup)
 }
 
 // buildNodeAssignments mocks base method.
@@ -88,6 +88,21 @@ func (m *MockdeviceConfigReconcilerHelperAPI) buildNodeAssignments(ctx context.C
 func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) buildNodeAssignments(ctx, deviceConfigList any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "buildNodeAssignments", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).buildNodeAssignments), ctx, deviceConfigList)
+}
+
+// cleanupNodes mocks base method.
+func (m *MockdeviceConfigReconcilerHelperAPI) cleanupNodes(ctx context.Context, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "cleanupNodes", ctx, devConfig, nodes)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// cleanupNodes indicates an expected call of cleanupNodes.
+func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) cleanupNodes(ctx, devConfig, nodes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "cleanupNodes", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).cleanupNodes), ctx, devConfig, nodes)
 }
 
 // deleteCondition mocks base method.
@@ -359,6 +374,21 @@ func (m *MockdeviceConfigReconcilerHelperAPI) listDeviceConfigs(ctx context.Cont
 func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) listDeviceConfigs(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "listDeviceConfigs", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).listDeviceConfigs), ctx)
+}
+
+// loadVFIO mocks base method.
+func (m *MockdeviceConfigReconcilerHelperAPI) loadVFIO(ctx context.Context, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "loadVFIO", ctx, devConfig, nodes)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// loadVFIO indicates an expected call of loadVFIO.
+func (mr *MockdeviceConfigReconcilerHelperAPIMockRecorder) loadVFIO(ctx, devConfig, nodes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "loadVFIO", reflect.TypeOf((*MockdeviceConfigReconcilerHelperAPI)(nil).loadVFIO), ctx, devConfig, nodes)
 }
 
 // setCondition mocks base method.

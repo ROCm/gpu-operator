@@ -34,13 +34,9 @@ package watchers
 
 import (
 	"context"
-	"fmt"
 
 	utils "github.com/ROCm/gpu-operator/internal"
-	"github.com/ROCm/gpu-operator/internal/controllers/workermgr"
-	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
@@ -77,16 +73,12 @@ type PodEventHandlerAPI interface {
 	Generic(ctx context.Context, evt event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request])
 }
 
-func NewPodEventHandler(client client.Client, workerMgr workermgr.WorkerMgrAPI) PodEventHandlerAPI {
-	return &PodEventHandler{
-		client:    client,
-		workerMgr: workerMgr,
-	}
+func NewPodEventHandler(client client.Client) PodEventHandlerAPI {
+	return &PodEventHandler{client: client}
 }
 
 type PodEventHandler struct {
-	client    client.Client
-	workerMgr workermgr.WorkerMgrAPI
+	client client.Client
 }
 
 // Create handle pod create event
@@ -104,7 +96,7 @@ func (h *PodEventHandler) Delete(
 	evt event.TypedDeleteEvent[client.Object],
 	q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
-	// Handle delete event if needed
+	enqueueWorkerOwner(evt.Object, q)
 }
 
 // Create handle pod generic event
@@ -166,52 +158,16 @@ func (h *PodEventHandler) Update(
 		}
 	}
 
-	// if the pod is workerMgr pod, do proper handling based on pod state
-	if action, ok := pod.Labels[utils.WorkerActionLabelKey]; ok {
-		h.handleWorkerMgrPodEvt(ctx, logger, pod, action)
-	}
+	enqueueWorkerOwner(pod, q)
 }
 
-func (h *PodEventHandler) handleWorkerMgrPodEvt(ctx context.Context, logger logr.Logger, pod *v1.Pod, action string) {
-	foundDeviceConfigOwner := false
-	var nsn types.NamespacedName
-	for _, owner := range pod.OwnerReferences {
-		if owner.Kind == utils.KindDeviceConfig {
-			nsn = types.NamespacedName{
-				Namespace: pod.Namespace,
-				Name:      owner.Name,
-			}
-			foundDeviceConfigOwner = true
-		}
-	}
-	if !foundDeviceConfigOwner {
-		logger.Info(fmt.Sprintf("cannot find DeviceConfig owner for worker pod %+v", pod.GetObjectMeta()))
+// enqueueWorkerOwner reconciles the DeviceConfig that a VFIO worker pod belongs to
+func enqueueWorkerOwner(pod client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	if _, ok := pod.GetLabels()[utils.WorkerActionLabelKey]; !ok {
 		return
 	}
-	switch pod.Status.Phase {
-	case v1.PodSucceeded:
-		// if the worker pod already succeed
-		// modify the node label based on action
-		switch action {
-		case utils.LoadVFIOAction:
-			h.workerMgr.AddWorkReadyLabel(ctx, logger, nsn, pod.Spec.NodeName)
-		case utils.UnloadVFIOAction:
-			h.workerMgr.RemoveWorkReadyLabel(ctx, logger, nsn, pod.Spec.NodeName)
-		}
-		// remove the completed pod
-		logger.Info(fmt.Sprintf("remove worker pod %v after its completion", pod.Name))
-		err := h.client.Delete(ctx, pod)
-		if err != nil && !k8serrors.IsNotFound(err) {
-			logger.Error(err, fmt.Sprintf("failed to delete completed worker pod %v", pod.Name))
-			return
-		}
-	case v1.PodFailed, v1.PodUnknown:
-		logger.Info(fmt.Sprintf("remove worker pod %v due to its %v status", pod.Name, pod.Status.Phase))
-		err := h.client.Delete(ctx, pod)
-		if err != nil && !k8serrors.IsNotFound(err) {
-			logger.Error(err, fmt.Sprintf("failed to delete stale worker pod %v", pod.Name))
-			return
-		}
+	if owner := metav1.GetControllerOf(pod); owner != nil && owner.Kind == utils.KindDeviceConfig {
+		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: pod.GetNamespace(), Name: owner.Name}})
 	}
 }
 

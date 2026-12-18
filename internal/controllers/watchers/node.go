@@ -34,12 +34,12 @@ package watchers
 
 import (
 	"context"
-	"fmt"
 	"reflect"
+	"strings"
 
-	"github.com/go-logr/logr"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	v1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	workqueue "k8s.io/client-go/util/workqueue"
@@ -50,13 +50,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	amdv1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
-	utils "github.com/ROCm/gpu-operator/internal"
-	"github.com/ROCm/gpu-operator/internal/controllers/workermgr"
 	"github.com/ROCm/gpu-operator/internal/kmmmodule"
 )
 
 type NodePredicate struct {
 	predicate.Funcs
+}
+
+// nodeResourcesChanged reports a change in the AMD resources the device plugin advertises.
+func nodeResourcesChanged(oldNode, newNode *v1.Node) bool {
+	return !apiequality.Semantic.DeepEqual(amdResources(oldNode.Status.Allocatable), amdResources(newNode.Status.Allocatable)) ||
+		!apiequality.Semantic.DeepEqual(amdResources(oldNode.Status.Capacity), amdResources(newNode.Status.Capacity))
+}
+
+// amdResources keeps the amd.com/ entries, so other resources changing does not reconcile every DeviceConfig.
+func amdResources(resources v1.ResourceList) v1.ResourceList {
+	amd := v1.ResourceList{}
+	for name, quantity := range resources {
+		if strings.HasPrefix(string(name), "amd.com/") {
+			amd[name] = quantity
+		}
+	}
+	return amd
 }
 
 func (NodePredicate) Create(e event.CreateEvent) bool {
@@ -75,10 +90,12 @@ func (NodePredicate) Update(e event.UpdateEvent) bool {
 	// 2. spec change like podCIDR or taints
 	// 3. bootID for tracking node reboot
 	// 4. node labels change, which may affect the DeviceConfigs node selector
+	// 5. allocatable or capacity change, which VF passthrough readiness checks
 	if oldNode.Status.NodeInfo.KernelVersion != newNode.Status.NodeInfo.KernelVersion ||
 		oldNode.Generation != newNode.Generation ||
 		oldNode.Status.NodeInfo.BootID != newNode.Status.NodeInfo.BootID ||
-		!reflect.DeepEqual(oldNode.Labels, newNode.Labels) {
+		!reflect.DeepEqual(oldNode.Labels, newNode.Labels) ||
+		nodeResourcesChanged(oldNode, newNode) {
 		return true
 	}
 
@@ -101,16 +118,12 @@ type NodeEventHandlerAPI interface {
 	Generic(ctx context.Context, evt event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request])
 }
 
-func NewNodeEventHandler(client client.Client, workerMgr workermgr.WorkerMgrAPI) NodeEventHandlerAPI {
-	return &NodeEventHandler{
-		client:    client,
-		workerMgr: workerMgr,
-	}
+func NewNodeEventHandler(client client.Client) NodeEventHandlerAPI {
+	return &NodeEventHandler{client: client}
 }
 
 type NodeEventHandler struct {
-	client    client.Client
-	workerMgr workermgr.WorkerMgrAPI
+	client client.Client
 }
 
 // Create handle create event
@@ -137,7 +150,6 @@ func (h *NodeEventHandler) Delete(ctx context.Context, evt event.DeleteEvent, q 
 func (h *NodeEventHandler) Update(ctx context.Context, evt event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	oldNode, okOld := evt.ObjectOld.(*v1.Node)
 	newNode, okNew := evt.ObjectNew.(*v1.Node)
-	logger := log.FromContext(ctx)
 	if !okOld || !okNew {
 		return
 	}
@@ -147,13 +159,14 @@ func (h *NodeEventHandler) Update(ctx context.Context, evt event.UpdateEvent, q 
 	// 2. spec change like podCIDR or taints
 	// 3. bootID for tracking node reboot
 	// 4. node labels change, which may affect the DeviceConfigs node selector
+	// 5. allocatable or capacity change, which VF passthrough readiness checks
 	if oldNode.Status.NodeInfo.KernelVersion != newNode.Status.NodeInfo.KernelVersion ||
 		oldNode.Generation != newNode.Generation ||
 		oldNode.Status.NodeInfo.BootID != newNode.Status.NodeInfo.BootID ||
-		!reflect.DeepEqual(oldNode.Labels, newNode.Labels) {
+		!reflect.DeepEqual(oldNode.Labels, newNode.Labels) ||
+		nodeResourcesChanged(oldNode, newNode) {
 		h.reconcileAllDeviceConfigs(ctx, q)
 	}
-	h.handlePostProcess(ctx, logger, oldNode, newNode)
 }
 
 func (h *NodeEventHandler) reconcileAllDeviceConfigs(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
@@ -201,64 +214,5 @@ func (h *NodeEventHandler) reconcileRelatedDeviceConfig(ctx context.Context, obj
 		if foundDeviceConfig {
 			break
 		}
-	}
-}
-
-func (h *NodeEventHandler) handlePostProcess(ctx context.Context, logger logr.Logger, oldNode, node *v1.Node) {
-	// detect whether vfio bind status
-	hasVFIOReadyLabel, vfioLabel, vfioDevConfigNamespace, vfioDevConfigName := utils.HasNodeLabelTemplateMatch(node.Labels, utils.VFIOMountReadyLabelTemplate)
-	// detect desired driver type
-	hasDriverTypeLabel, driverTypeLabel, driverDevConfigNamespace, driverDevConfigName := utils.HasNodeLabelTemplateMatch(node.Labels, utils.DriverTypeNodeLabelTemplate)
-
-	if hasDriverTypeLabel && !hasVFIOReadyLabel {
-		// if driver type is specified but vfio bind is not ready
-		// start the vfio bind work for vf-passthrough and pf-passthrough driver
-		devConfig := &amdv1alpha1.DeviceConfig{}
-		err := h.client.Get(ctx, types.NamespacedName{
-			Namespace: driverDevConfigNamespace,
-			Name:      driverDevConfigName,
-		}, devConfig)
-		if err != nil {
-			if !k8serrors.IsNotFound(err) {
-				logger.Error(err, "failed to get DeviceConfig")
-			}
-			return
-		}
-		// only trigger post installation process for specific driver types
-		switch devConfig.Spec.Driver.DriverType {
-		case utils.DriverTypeVFPassthrough,
-			utils.DriverTypePFPassthrough:
-			logger.Info(fmt.Sprintf("node %v with configured %v driver %v doesn't have VFIO binding ready, launching VFIO worker pod",
-				devConfig.Spec.Driver.DriverType, node.Name, driverTypeLabel))
-			if err := h.workerMgr.Work(ctx, devConfig, node); err != nil {
-				logger.Error(err, "failed to create worker pod")
-			}
-		}
-	} else if !hasDriverTypeLabel && hasVFIOReadyLabel {
-		logger.Info(fmt.Sprintf("node %v with configured driver %v only has VFIO label %v %v %v, launching VFIO cleanup worker pod",
-			node.Name, driverTypeLabel, vfioLabel, vfioDevConfigNamespace, vfioDevConfigName))
-		// trigger VFIO cleanup worker pod
-		devConfig := &amdv1alpha1.DeviceConfig{}
-		err := h.client.Get(ctx, types.NamespacedName{
-			Namespace: vfioDevConfigNamespace,
-			Name:      vfioDevConfigName,
-		}, devConfig)
-		if err != nil {
-			if !k8serrors.IsNotFound(err) {
-				logger.Error(err, "failed to get DeviceConfig")
-			}
-			return
-		}
-		if err := h.workerMgr.Cleanup(ctx, devConfig, node); err != nil {
-			logger.Error(err, "failed to create cleanup worker pod")
-		}
-	} else if oldNode.Status.NodeInfo.BootID != node.Status.NodeInfo.BootID {
-		// if the node was rebooted, most of time devices need rebinding to vfio-pci
-		// directly remove the VFIO ready label
-		// so that the event handler will bring up a new vfio worker pod to load devices into VFIO
-		h.workerMgr.RemoveWorkReadyLabel(ctx, logger, types.NamespacedName{
-			Namespace: vfioDevConfigNamespace,
-			Name:      vfioDevConfigName,
-		}, node.Name)
 	}
 }

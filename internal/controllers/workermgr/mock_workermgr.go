@@ -29,7 +29,6 @@ import (
 	reflect "reflect"
 
 	v1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
-	logr "github.com/go-logr/logr"
 	gomock "go.uber.org/mock/gomock"
 	v1 "k8s.io/api/core/v1"
 	types "k8s.io/apimachinery/pkg/types"
@@ -58,18 +57,6 @@ func (m *MockWorkerMgrAPI) EXPECT() *MockWorkerMgrAPIMockRecorder {
 	return m.recorder
 }
 
-// AddWorkReadyLabel mocks base method.
-func (m *MockWorkerMgrAPI) AddWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AddWorkReadyLabel", ctx, logger, nsn, nodeName)
-}
-
-// AddWorkReadyLabel indicates an expected call of AddWorkReadyLabel.
-func (mr *MockWorkerMgrAPIMockRecorder) AddWorkReadyLabel(ctx, logger, nsn, nodeName any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddWorkReadyLabel", reflect.TypeOf((*MockWorkerMgrAPI)(nil).AddWorkReadyLabel), ctx, logger, nsn, nodeName)
-}
-
 // Cleanup mocks base method.
 func (m *MockWorkerMgrAPI) Cleanup(ctx context.Context, devConfig *v1alpha1.DeviceConfig, node *v1.Node) error {
 	m.ctrl.T.Helper()
@@ -96,33 +83,6 @@ func (m *MockWorkerMgrAPI) GetWorkReadyLabel(nsn types.NamespacedName) string {
 func (mr *MockWorkerMgrAPIMockRecorder) GetWorkReadyLabel(nsn any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkReadyLabel", reflect.TypeOf((*MockWorkerMgrAPI)(nil).GetWorkReadyLabel), nsn)
-}
-
-// GetWorkerPod mocks base method.
-func (m *MockWorkerMgrAPI) GetWorkerPod(ctx context.Context, devConfig *v1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetWorkerPod", ctx, devConfig, node)
-	ret0, _ := ret[0].(*v1.Pod)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetWorkerPod indicates an expected call of GetWorkerPod.
-func (mr *MockWorkerMgrAPIMockRecorder) GetWorkerPod(ctx, devConfig, node any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetWorkerPod", reflect.TypeOf((*MockWorkerMgrAPI)(nil).GetWorkerPod), ctx, devConfig, node)
-}
-
-// RemoveWorkReadyLabel mocks base method.
-func (m *MockWorkerMgrAPI) RemoveWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "RemoveWorkReadyLabel", ctx, logger, nsn, nodeName)
-}
-
-// RemoveWorkReadyLabel indicates an expected call of RemoveWorkReadyLabel.
-func (mr *MockWorkerMgrAPIMockRecorder) RemoveWorkReadyLabel(ctx, logger, nsn, nodeName any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveWorkReadyLabel", reflect.TypeOf((*MockWorkerMgrAPI)(nil).RemoveWorkReadyLabel), ctx, logger, nsn, nodeName)
 }
 
 // Work mocks base method.

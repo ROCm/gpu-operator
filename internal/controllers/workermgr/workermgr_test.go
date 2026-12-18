@@ -28,6 +28,7 @@ import (
 
 	amdv1alpha1 "github.com/ROCm/gpu-operator/api/v1alpha1"
 	utils "github.com/ROCm/gpu-operator/internal"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -49,7 +50,7 @@ func TestVFIOWorkerQuotesConfiguredDeviceIDsForBindingAndDetection(t *testing.T)
 	if !strings.Contains(bindCommand, "'75b3; echo injected'") {
 		t.Fatalf("bind command does not contain configured VF ID: %s", bindCommand)
 	}
-	if !strings.Contains(detectCommand, "lspci -nn -d '1002:75b3; echo injected' | grep -q .") {
+	if !strings.Contains(detectCommand, "-- '75b3; echo injected'") {
 		t.Fatalf("detect command does not contain configured VF ID: %s", detectCommand)
 	}
 }
@@ -105,6 +106,15 @@ func TestVFIOWorkerDetectsConfiguredIDsUsingLspciSelectors(t *testing.T) {
 			}
 			pod := (&workerMgr{}).getPodDef(devConfig, "test-node", utils.LoadVFIOAction)
 			detectCommand := pod.Spec.InitContainers[0].Command[2]
+			if !strings.Contains(detectCommand, "timeout 10m") || !strings.Contains(detectCommand, "lspci -nn -d \"1002:$product\"") {
+				t.Fatalf("detect command is not bounded to AMD devices: %s", detectCommand)
+			}
+			if pod.Spec.RestartPolicy != v1.RestartPolicyOnFailure {
+				t.Fatalf("worker pod restart policy is %q, want OnFailure", pod.Spec.RestartPolicy)
+			}
+			if pod.Spec.ServiceAccountName != utilsContainerSA {
+				t.Fatalf("worker pod service account is %q, want %s", pod.Spec.ServiceAccountName, utilsContainerSA)
+			}
 
 			got := runVFDetection(t, detectCommand, tt.match)
 			if !reflect.DeepEqual(got, tt.want) {
@@ -149,6 +159,9 @@ func TestVFIOWorkerUsesConfiguredIDsInBindAndUnbindCommands(t *testing.T) {
 
 	bindPod := (&workerMgr{}).getPodDef(devConfig, "test-node", utils.LoadVFIOAction)
 	unbindPod := (&workerMgr{}).getPodDef(devConfig, "test-node", utils.UnloadVFIOAction)
+	if !strings.Contains(bindPod.Spec.Containers[0].Command[2], "failed to bind GPU VF device") {
+		t.Fatal("bind command does not fail when vfio-pci binding is not effective")
+	}
 	for name, command := range map[string]string{
 		"bind":   bindPod.Spec.Containers[0].Command[2],
 		"unbind": unbindPod.Spec.Containers[0].Command[2],
@@ -174,6 +187,7 @@ func runVFDetection(t *testing.T, detectCommand, match string) []string {
 
 	tempDir := t.TempDir()
 	lspciPath := filepath.Join(tempDir, "lspci")
+	sleepPath := filepath.Join(tempDir, "sleep")
 	argsPath := filepath.Join(tempDir, "lspci.args")
 	lspciScript := "#!/bin/sh\n" +
 		"set -eu\n" +
@@ -186,6 +200,9 @@ func runVFDetection(t *testing.T, detectCommand, match string) []string {
 		"fi\n" +
 		"exit 1\n"
 	if err := os.WriteFile(lspciPath, []byte(lspciScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sleepPath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -206,5 +223,102 @@ func runVFDetection(t *testing.T, detectCommand, match string) []string {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil
 	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	var unique []string
+	seen := map[string]struct{}{}
+	for _, value := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
+}
+
+func TestVFIOUnbindScript(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		busy        bool
+		unbindFails bool
+		wantErr     bool
+		wantUnbound string
+	}{
+		{name: "unbinds every bound device", wantUnbound: "0000:01:00.0\n0000:02:00.0\n"},
+		{name: "one busy device blocks all", busy: true, wantErr: true},
+		{name: "device stays bound", unbindFails: true, wantErr: true, wantUnbound: "0000:01:00.0\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(path, content string, mode os.FileMode) {
+				t.Helper()
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("groups/keep", "", 0o644)
+			// device 03 belongs to another driver and must be left alone
+			for device, group := range map[string]string{"0000:01:00.0": "1", "0000:02:00.0": "2", "0000:03:00.0": "3"} {
+				dir := filepath.Join(root, "sys/bus/pci/devices", device)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(root, "groups", group), filepath.Join(dir, "iommu_group")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("dev/vfio/1", "", 0o644)
+			// always busy, so it only passes because it is not bound to vfio-pci
+			if err := os.MkdirAll(filepath.Join(root, "dev/vfio/3"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tt.busy {
+				// a directory cannot be opened for writing, like a busy group
+				if err := os.MkdirAll(filepath.Join(root, "dev/vfio/2"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write("dev/vfio/2", "", 0o644)
+			}
+			unbound := filepath.Join(root, "sys/bus/pci/drivers/vfio-pci/unbind")
+			write("sys/bus/pci/drivers/vfio-pci/unbind", "", 0o644)
+			stuck := ""
+			if tt.unbindFails {
+				stuck = "echo 'Kernel driver in use: vfio-pci'; exit"
+			}
+			write("bin/lspci", `#!/bin/bash
+if [ "$1" = -nn ]; then printf '01:00.0 a\n02:00.0 b\n03:00.0 c\n'; exit; fi
+case "$3" in
+*03:00.0) echo 'Kernel driver in use: amdgpu' ;;
+*) `+stuck+`
+if ! grep -q "0000:${3#0000:}" '`+unbound+`'; then echo 'Kernel driver in use: vfio-pci'; fi ;;
+esac
+`, 0o755)
+
+			devConfig := &amdv1alpha1.DeviceConfig{}
+			devConfig.Spec.Driver.DriverType = utils.DriverTypePFPassthrough
+			devConfig.Spec.Driver.VFIOConfig.DeviceIDs = []string{"74a1", "74A1"}
+			script := (&workerMgr{}).getPodDef(devConfig, "node", utils.UnloadVFIOAction).Spec.Containers[0].Command[2]
+			for _, dir := range []string{"/sys/", "/dev/"} {
+				script = strings.ReplaceAll(script, dir, root+dir)
+			}
+			script = strings.ReplaceAll(script, "> "+unbound, ">> "+unbound)
+			command := exec.Command("bash", "-c", script)
+			command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"))
+			output, err := command.CombinedOutput()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v\n%s", err, tt.wantErr, output)
+			}
+			got, err := os.ReadFile(unbound)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.wantUnbound {
+				t.Fatalf("unbound %q, want %q\n%s", got, tt.wantUnbound, output)
+			}
+		})
+	}
 }
