@@ -451,6 +451,17 @@ spec:
             source: "data:text/plain;base64,YmxhY2tsaXN0IGFtZGdwdQo="
 ```
 
+For VF or PF passthrough, IOMMU must also be enabled in the node firmware. Add IOMMU kernel arguments to the same `MachineConfig`:
+
+```yaml
+spec:
+  kernelArguments:
+    - iommu=pt
+    - intel_iommu=on # Intel hosts only
+```
+
+On Intel hosts, `intel_iommu=on` is required. On AMD hosts, no IOMMU kernel argument is required, and `iommu=pt` is recommended.
+
 ### 3. Create DeviceConfig
 
 Create a DeviceConfig CR to trigger the GPU driver installation:
@@ -537,5 +548,7 @@ After applying this configuration, verify the metrics are being collected:
 - Go to **Observe** → **Metrics** to query AMD GPU metrics
 
 ## Uninstallation
+
+For VF or PF passthrough, stop the VMs that use the GPUs before you delete the `DeviceConfig`. Depending on the driver setup, deletion either waits for those VMs or unloads the driver while they still use their GPUs. See [Removing passthrough from a node](../kubevirt/kubevirt#removing-passthrough-from-a-node).
 
 Please refer to the [Uninstallation](../uninstallation/uninstallation) document for uninstalling related resources.

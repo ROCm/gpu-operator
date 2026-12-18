@@ -305,6 +305,25 @@ $ kubectl get node <your worker node name> -oyaml | grep -i allocatable -A 5
     amd.com/gpu: "1"
 ```
 
+### Removing passthrough from a node
+
+Stop the VMs that use a node's GPUs before you delete the `DeviceConfig` or remove the node from its selector, whether by editing the selector or changing node labels.
+
+What happens to running VMs depends on how the GPU Operator manages the driver:
+
+- **PF passthrough, VF passthrough when KMM is disabled in the GPU Operator, and a VF `DeviceConfig` changed to `driver.enable: false`:** the GPU Operator unbinds the GPUs it bound from `vfio-pci` with a worker pod. It never unbinds a GPU while a VM is using it. The cleanup retries until the VMs stop, and deleting the `DeviceConfig` waits.
+- **VF passthrough with the GIM driver installed by the GPU Operator through KMM:** KMM unloads the GIM driver, and the VFs disappear. The GPU Operator does not check for running VMs first, so those VMs lose their VFs.
+
+The GPU Operator never unbinds GPUs that it did not bind, such as GPUs you bind yourself with `driver.enable: false`. It also leaves GPUs bound on a node that another `DeviceConfig` still uses.
+
+The `DeviceConfig` `Ready` condition names the node where cleanup is waiting. For the cases that use a worker pod, check its logs:
+
+```bash
+kubectl logs -n <DeviceConfig namespace> worker-<DeviceConfig name>-<node name>
+```
+
+A busy device logs `Error: GPU device is in use, IOMMU group <group> is busy: <PCI address>`.
+
 ## GPU Operator Components
 
 ### Device Plugin

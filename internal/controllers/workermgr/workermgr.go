@@ -19,11 +19,9 @@ package workermgr
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -41,6 +39,10 @@ const (
 	workerContainerName = "worker"
 	initContainerName   = "pci-device-detector"
 	pciDeviceIDTemplate = "$$PCI_DEVICE_ID_LIST"
+	// utilsContainerSA is allowed to run privileged pods on OpenShift
+	utilsContainerSA = "amd-gpu-operator-utils-container"
+	// VFIOBootIDAnnotation records the node boot a load worker was created in
+	VFIOBootIDAnnotation = "gpu.operator.amd.com/vfio-boot-id"
 )
 
 var (
@@ -58,14 +60,8 @@ type WorkerMgrAPI interface {
 	Work(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) error
 	// Cleanup cleanup the work on given node
 	Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) error
-	// GetWorkerPod fetches the worker pod info from cluster
-	GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error)
-	// Add a node label to mark that the work is completed
-	AddWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string)
 	// GetWorkReadyLabel get the label key to mark that the work is completed
 	GetWorkReadyLabel(nsn types.NamespacedName) string
-	// Remove the node label that indicates the work is completed
-	RemoveWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string)
 }
 
 type workerMgr struct {
@@ -94,6 +90,7 @@ func (w *workerMgr) Work(ctx context.Context, devConfig *amdv1alpha1.DeviceConfi
 		return nil
 	}
 	loadWorker := w.getPodDef(devConfig, node.Name, utils.LoadVFIOAction)
+	loadWorker.Annotations = map[string]string{VFIOBootIDAnnotation: node.Status.NodeInfo.BootID}
 	opRes, err := controllerutil.CreateOrPatch(ctx, w.client, loadWorker, func() error {
 		return controllerutil.SetControllerReference(devConfig, loadWorker, w.scheme)
 	})
@@ -126,69 +123,8 @@ func (w *workerMgr) Cleanup(ctx context.Context, devConfig *amdv1alpha1.DeviceCo
 	return err
 }
 
-func (w *workerMgr) AddWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	node := v1.Node{}
-	err := w.client.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("failed to get node resource %+v", nodeName))
-		return
-	}
-	patch := map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"labels": map[string]string{
-				w.GetWorkReadyLabel(nsn): "",
-			},
-		},
-	}
-	w.patchNode(ctx, patch, &node, logger)
-}
-
 func (w *workerMgr) GetWorkReadyLabel(nsn types.NamespacedName) string {
 	return fmt.Sprintf(utils.VFIOMountReadyLabelTemplate, nsn.Namespace, nsn.Name)
-}
-
-func (w *workerMgr) RemoveWorkReadyLabel(ctx context.Context, logger logr.Logger, nsn types.NamespacedName, nodeName string) {
-	node := v1.Node{}
-	err := w.client.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("failed to get node resource %+v", nodeName))
-		return
-	}
-	patch := map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"labels": map[string]interface{}{
-				w.GetWorkReadyLabel(nsn): nil,
-			},
-		},
-	}
-	w.patchNode(ctx, patch, &node, logger)
-}
-
-func (w *workerMgr) patchNode(ctx context.Context, patch map[string]interface{}, node *v1.Node, logger logr.Logger) {
-	patchBytes, err := json.Marshal(patch)
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to marshal node label patch: %+v", err))
-		return
-	}
-	rawPatch := client.RawPatch(types.StrategicMergePatchType, patchBytes)
-	if err := w.client.Patch(ctx, node, rawPatch); err != nil {
-		logger.Error(err, fmt.Sprintf("Failed to patch node label: %+v", err))
-		return
-	}
-}
-
-func (w *workerMgr) GetWorkerPod(ctx context.Context, devConfig *amdv1alpha1.DeviceConfig, node *v1.Node) (*v1.Pod, error) {
-	// get the existing post process worker pod
-	// based on the pod status, determine to do proper action
-	pod := &v1.Pod{}
-	err := w.client.Get(ctx, types.NamespacedName{
-		Namespace: devConfig.Namespace,
-		Name:      w.getPodName(devConfig, node.Name),
-	}, pod)
-	if err != nil {
-		return nil, err
-	}
-	return pod, nil
 }
 
 func (w *workerMgr) getPodName(devConfig *amdv1alpha1.DeviceConfig, nodeName string) string {
@@ -306,12 +242,11 @@ func (w *workerMgr) getPodDef(devConfig *amdv1alpha1.DeviceConfig, nodeName, act
 			// then start binding VF
 			// otherwise there could be fake completion, the pod completed without binding anything
 			getDetectVFCommand := func() string {
-				detectCommands := make([]string, 0, len(getVFIODeviceIDs(devConfig)))
+				deviceIDs := make([]string, 0, len(getVFIODeviceIDs(devConfig)))
 				for _, deviceID := range getVFIODeviceIDs(devConfig) {
-					selector := quoteShellArg("1002:" + deviceID)
-					detectCommands = append(detectCommands, fmt.Sprintf("lspci -nn -d %s | grep -q .", selector))
+					deviceIDs = append(deviceIDs, quoteShellArg(deviceID))
 				}
-				return fmt.Sprintf("while ! { %s; }; do echo \"PCI device not found\"; sleep 2; done", strings.Join(detectCommands, " || "))
+				return fmt.Sprintf("timeout 10m bash -c 'previous=\"\"; stable=0; while :; do current=$(for product in \"$@\"; do lspci -nn -d \"1002:$product\"; done); if [ -n \"$current\" ] && [ \"$current\" = \"$previous\" ]; then stable=$((stable + 1)); else stable=0; fi; [ $stable -ge 2 ] && break; previous=\"$current\"; echo \"PCI device inventory not stable\"; sleep 2; done' -- %s", strings.Join(deviceIDs, " "))
 			}
 			initContainers = []v1.Container{
 				{
@@ -346,8 +281,9 @@ func (w *workerMgr) getPodDef(devConfig *amdv1alpha1.DeviceConfig, nodeName, act
 			},
 		},
 		Spec: v1.PodSpec{
-			NodeName:       nodeName,
-			InitContainers: initContainers,
+			NodeName:           nodeName,
+			ServiceAccountName: utilsContainerSA,
+			InitContainers:     initContainers,
 			Containers: []v1.Container{
 				{
 					Name:    workerContainerName,

@@ -65,12 +65,13 @@ const (
 	DriverTypePFPassthrough = "pf-passthrough"
 	DefaultUtilsImage       = "docker.io/rocm/gpu-operator-utils:latest"
 	// workerMgr related labels
-	LoadVFIOAction              = "loadVFIO"
-	UnloadVFIOAction            = "unloadVFIO"
-	WorkerActionLabelKey        = "gpu.operator.amd.com/worker-action"
-	VFIOMountReadyLabelTemplate = "gpu.operator.amd.com/%v.%v.vfio.ready"
-	DriverTypeNodeLabelTemplate = "gpu.operator.amd.com/%v.%v.driver"
-	KMMModuleReadyLabelTemplate = "kmm.node.kubernetes.io/%v.%v.ready"
+	LoadVFIOAction               = "loadVFIO"
+	UnloadVFIOAction             = "unloadVFIO"
+	WorkerActionLabelKey         = "gpu.operator.amd.com/worker-action"
+	VFIOMountReadyLabelTemplate  = "gpu.operator.amd.com/%v.%v.vfio.ready"
+	VFIOBootIDAnnotationTemplate = "gpu.operator.amd.com/%v.%v.vfio.boot"
+	DriverTypeNodeLabelTemplate  = "gpu.operator.amd.com/%v.%v.driver"
+	KMMModuleReadyLabelTemplate  = "kmm.node.kubernetes.io/%v.%v.ready"
 	// Operand metadata
 	MetricsExporterNameSuffix = "-metrics-exporter"
 	TestRunnerNameSuffix      = "-test-runner"
@@ -430,35 +431,13 @@ func GetDriverTypeTag(devCfg *v1alpha1.DeviceConfig) string {
 	return driverTypeTag
 }
 
-func generateRegexPattern(template string) string {
-	// Escape dots
-	pattern := strings.ReplaceAll(template, ".", `\.`)
-	// Replace %v with .+ to match any valid characters
-	pattern = strings.Replace(pattern, "%v", "([^.]+)", 1)
-	pattern = strings.Replace(pattern, "%v", "(.+)", 1)
-	// Add start and end anchors
-	pattern = "^" + pattern + "$"
-	return pattern
-}
-
-func HasNodeLabelTemplateMatch(nodeLabels map[string]string, template string) (bool, string, string, string) {
-	pattern := generateRegexPattern(template)
-	re := regexp.MustCompile(pattern)
-	// Check each label key against the pattern
-	for key := range nodeLabels {
-		matches := re.FindStringSubmatch(key)
-		if len(matches) >= 3 {
-			return true, key, matches[1], matches[2]
-		}
-	}
-	return false, "", "", ""
-}
-
 func GetDriverTypeNodeLabel(devConfig *v1alpha1.DeviceConfig) string {
 	return fmt.Sprintf(DriverTypeNodeLabelTemplate, devConfig.Namespace, devConfig.Name)
 }
 
-func UpdateDriverTypeNodeLabel(ctx context.Context, cli client.Client, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList, cleanup bool) error {
+// UpdateDriverTypeNodeLabel sets the driver type label on the nodes of an enabled DeviceConfig.
+// The label stays until the DeviceConfig's work on the node has been reverted.
+func UpdateDriverTypeNodeLabel(ctx context.Context, cli client.Client, devConfig *v1alpha1.DeviceConfig, nodes *v1.NodeList) error {
 	if devConfig == nil {
 		return fmt.Errorf("received nil DeviceConfig")
 	}
@@ -468,25 +447,15 @@ func UpdateDriverTypeNodeLabel(ctx context.Context, cli client.Client, devConfig
 	if devConfig.Spec.Driver.Enable != nil && *devConfig.Spec.Driver.Enable {
 		var err error
 		for _, node := range nodes.Items {
-			var nodeCopy *v1.Node
-			if cleanup {
-				if _, ok := node.Labels[GetDriverTypeNodeLabel(devConfig)]; !ok {
-					// no need to clean up driver type node label if it is non-existing
-					continue
-				}
-				nodeCopy = node.DeepCopy()
-				delete(node.Labels, GetDriverTypeNodeLabel(devConfig))
-			} else {
-				if val, ok := node.Labels[GetDriverTypeNodeLabel(devConfig)]; ok && val == devConfig.Spec.Driver.DriverType {
-					// no need to patch the driver type node label if it is existing
-					continue
-				}
-				nodeCopy = node.DeepCopy()
-				if node.Labels == nil {
-					node.Labels = map[string]string{}
-				}
-				node.Labels[GetDriverTypeNodeLabel(devConfig)] = devConfig.Spec.Driver.DriverType
+			if val, ok := node.Labels[GetDriverTypeNodeLabel(devConfig)]; ok && val == devConfig.Spec.Driver.DriverType {
+				// no need to patch the driver type node label if it is existing
+				continue
 			}
+			nodeCopy := node.DeepCopy()
+			if node.Labels == nil {
+				node.Labels = map[string]string{}
+			}
+			node.Labels[GetDriverTypeNodeLabel(devConfig)] = devConfig.Spec.Driver.DriverType
 			if patchErr := cli.Patch(ctx, &node, client.MergeFrom(nodeCopy)); patchErr != nil {
 				err = errors.Join(err, patchErr)
 			}
