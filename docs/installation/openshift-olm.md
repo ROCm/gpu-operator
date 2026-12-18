@@ -112,6 +112,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: openshift-nfd
+  labels:
+    openshift.io/cluster-monitoring: "true"
 ---
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
