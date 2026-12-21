@@ -338,7 +338,21 @@ If you are using DockerHub to host images, you don't need to specify the ```--do
 
 ### 3. Monitor Installation Status
 
-Check the deployment status:
+The `Ready` condition on the `DeviceConfig` is `True` only once the driver is loaded on every selected node (when the operator manages the driver) and the device plugin is available on every selected node (when enabled). You can watch it directly instead of looking for builder pods:
+
+```bash
+kubectl get deviceconfigs -n kube-amd-gpu
+# NAME                READY   REASON           AGE
+# test-deviceconfig   False   DriverNotReady   2m
+# test-deviceconfig   True    OperatorReady    9m
+
+# block until ready, e.g. in scripts or CI
+kubectl wait deviceconfig/test-deviceconfig -n kube-amd-gpu --for=condition=Ready --timeout=30m
+```
+
+`kubectl get deviceconfigs -o wide` also shows the condition message, e.g. `driver available on 1/3 nodes`. Possible reasons when not ready are `DriverNotReady`, `DevicePluginNotReady`, `ValidationError` and `NoMatchingNodes`.
+
+Check the full deployment status:
 
 ```bash
 kubectl get deviceconfigs test-deviceconfig -n kube-amd-gpu -o yaml

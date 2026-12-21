@@ -50,6 +50,7 @@ import (
 
 	"github.com/ROCm/gpu-operator/api/v1alpha1"
 	utils "github.com/ROCm/gpu-operator/internal"
+	"github.com/ROCm/gpu-operator/internal/conditions"
 )
 
 type DaemonsetPredicate struct {
@@ -85,14 +86,16 @@ type DaemonsetEventHandlerAPI interface {
 	Generic(ctx context.Context, evt event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request])
 }
 
-func NewDaemonsetEventHandler(client client.Client) DaemonsetEventHandlerAPI {
+func NewDaemonsetEventHandler(client client.Client, kmmWatchEnabled bool) DaemonsetEventHandlerAPI {
 	return &DaemonsetEventHandler{
-		client: client,
+		client:          client,
+		kmmWatchEnabled: kmmWatchEnabled,
 	}
 }
 
 type DaemonsetEventHandler struct {
-	client client.Client
+	client          client.Client
+	kmmWatchEnabled bool
 }
 
 // Create handle create event
@@ -157,7 +160,11 @@ func (h *DaemonsetEventHandler) patchDeviceConfigNodeStatus(ctx context.Context,
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		devConfig := &v1alpha1.DeviceConfig{}
 		err := h.client.Get(ctx, types.NamespacedName{Name: devConfigName, Namespace: ds.Namespace}, devConfig)
-		if err != nil && !k8serrors.IsNotFound(err) {
+		if err != nil {
+			if k8serrors.IsNotFound(err) {
+				// owner DeviceConfig is gone, nothing to patch
+				return nil
+			}
 			logger.Error(err, "cannot get DeviceConfig for handling daemonset event",
 				"namespace", ds.Namespace, "name", ds.Name)
 			return err
@@ -170,7 +177,12 @@ func (h *DaemonsetEventHandler) patchDeviceConfigNodeStatus(ctx context.Context,
 		case strings.HasSuffix(ds.Name, utils.DevicePluginNameSuffix):
 			h.handleDevicePluginStatus(ds, devConfig)
 		}
-		err = h.client.Status().Patch(ctx, devConfig, client.MergeFrom(devConfigCopy))
+		// device plugin availability affects readiness, which the reconciler does not
+		// re-evaluate on daemonset status changes, so refresh it here
+		conditions.UpdateReadyFromStatus(devConfig, h.kmmWatchEnabled && utils.ShouldUseKMM(devConfig))
+		// optimistic lock: the conditions list is replaced as a whole by a merge patch,
+		// so fail on conflict and retry rather than overwrite a concurrent status update
+		err = h.client.Status().Patch(ctx, devConfig, client.MergeFromWithOptions(devConfigCopy, client.MergeFromWithOptimisticLock{}))
 		if err != nil && !k8serrors.IsNotFound(err) {
 			logger.Error(err, "cannot patch DeviceConfig status")
 		}
