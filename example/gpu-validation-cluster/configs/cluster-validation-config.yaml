@@ -1385,7 +1385,7 @@ data:
             # $$PHASE1_CONFIG_MAP -- per-stage per-node CM (config-volume)
             # Plus the metadata.name rewrite so each Job gets a unique name.
             if sed "s|\$\$NODE|${node}|g; \
-                s/^ name: cluster-validation-test-runner-job/ name: ${job_name}/; \
+                s/^  name: cluster-validation-test-runner-job/  name: ${job_name}/; \
                 s|\$\$GPU_PER_WORKER|${GPU_PER_WORKER}|g; \
                 s|\$\$TEST_RUNNER_IMAGE|${stage_image}|g; \
                 s|\$\$PHASE1_CONFIG_MAP|${cm_name}|g" \
@@ -1768,7 +1768,7 @@ data:
         # fixed metadata.name to our unique per-node job_name so multiple
         # nodes can run concurrently without name collision.
         if sed "s|\$\$NODE|${node}|g; \
-            s/^ name: cluster-validation-phase2-job/ name: ${job_name}/; \
+            s/^  name: cluster-validation-phase2-job/  name: ${job_name}/; \
             s|\$\$ROCE_WORKLOAD_IMAGE|${ROCE_WORKLOAD_IMAGE}|g" \
             "$job_template" | kubectl apply -f - >/dev/null; then
             echo "[Phase 2] submitted job=$job_name node=$node"
@@ -2566,7 +2566,7 @@ data:
         # without name collision.
         local image="${ROCE_WORKLOAD_IMAGE:-rocm/roce-workload:latest}"
         if sed "s|\$\$NODE|${node}|g; \
-            s/^ name: cluster-validation-phase3-job/ name: ${job_name}/; \
+            s/^  name: cluster-validation-phase3-job/  name: ${job_name}/; \
             s|\$\$EXPECTED_NIC_COUNT|${PHASE3_EXPECTED_NIC_COUNT}|g; \
             s|\$\$ROCE_WORKLOAD_IMAGE|${image}|g" \
             "$job_template" | kubectl apply -f - >/dev/null; then
@@ -3130,13 +3130,13 @@ data:
         fi
         # Rewrite the template's fixed metadata.name to the unique name
         # in addition to substituting the $$-placeholders.
-        local name_re_server='^ name: cluster-validation-phase4-server-job'
-        local name_re_client='^ name: cluster-validation-phase4-client-job'
+        local name_re_server='^  name: cluster-validation-phase4-server-job'
+        local name_re_client='^  name: cluster-validation-phase4-client-job'
         local rename_expr
         if [[ "$role" == "server" ]]; then
-            rename_expr="s|${name_re_server}| name: ${job_name}|"
+            rename_expr="s|${name_re_server}|  name: ${job_name}|"
         else
-            rename_expr="s|${name_re_client}| name: ${job_name}|"
+            rename_expr="s|${name_re_client}|  name: ${job_name}|"
         fi
         sed "${rename_expr}; \
              s|\$\$NODE|${node}|g; \
@@ -3867,7 +3867,7 @@ data:
         NAD_ANNOTATION=""
       fi
 
-      sed "s/^ name: cluster-validation-mpi-job/ name: ${new_job}/; \
+      sed "s/^  name: cluster-validation-mpi-job/  name: ${new_job}/; \
           s|\$\$WORKER_REPLICAS|${actual_worker_replicas}|g; \
           s|\$\$LAUNCHER_REPLICAS|${LAUNCHER_REPLICAS}|g; \
           s|\$\$LOG_STORE_NODE_NAME|${LOG_STORE_NODE_NAME}|g; \
