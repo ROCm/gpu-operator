@@ -116,7 +116,7 @@ trap 'rm -rf "$PHASE4_DIR"; kubectl_mock_cleanup' EXIT
 # * the file must exist (`[[ ! -f "$server_tmpl" || ! -f "$client_tmpl" ]]`)
 # * sed substitutions on $$NODE, $$RAIL_IDX, etc. must not error
 # plain-text body with the substitution markers is fine
-# * the rename anchor `^ name: cluster-validation-phase4-server-job` /
+# * the rename anchor `^  name: cluster-validation-phase4-server-job` /
 # `-client-job` must match so _phase4_render emits the per-(role,
 # node, rail) job name on stderr (RENDERED_JOB_NAME=.).
 cat >"${TPL_DIR}/cluster-validation-phase4-server-job-config.yaml" <<'YAML'

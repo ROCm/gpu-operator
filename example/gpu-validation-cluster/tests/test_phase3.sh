@@ -1207,7 +1207,7 @@ fi
 _render_phase3_real() {
     local node="$1" job_name="$2" nic_count="$3" img="$4"
     sed "s|\$\$NODE|${node}|g; \
-         s/^ name: cluster-validation-phase3-job/ name: ${job_name}/; \
+         s/^  name: cluster-validation-phase3-job/  name: ${job_name}/; \
          s|\$\$EXPECTED_NIC_COUNT|${nic_count}|g; \
          s|\$\$ROCE_WORKLOAD_IMAGE|${img}|g" \
         "$REAL_PHASE3_TPL"

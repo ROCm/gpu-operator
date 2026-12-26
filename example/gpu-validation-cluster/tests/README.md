@@ -200,6 +200,7 @@ tests/
   test_phase2.sh # PHASE2_SCRIPT
   test_phase3.sh # PHASE3_CHECK_SCRIPT + PHASE3_SCRIPT
   test_phase4.sh # PHASE4_DRIVER_SCRIPT
+  test_job_rename.sh # Job template rename, all phases
   test_phase4_5.sh # PHASE45_PREFLIGHT_SCRIPT
   lib/
     assert.sh # hand-rolled bash assertions
